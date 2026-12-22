@@ -1,0 +1,38 @@
+[project]
+site_name = "mivt"
+site_description = "Medical imaging verification toolkit: native desktop app with local and remote processing"
+docs_dir = "docs"
+site_dir = "site"
+nav = [
+  { "Home" = "index.md" },
+  { "Getting started" = "getting-started.md" },
+  { "Architecture" = [
+      "architecture/overview.md",
+      "architecture/review.md",
+  ] },
+  { "Build & release" = "build.md" },
+  { "Decisions" = [
+      "decisions/index.md",
+      "decisions/0001-native-stack.md",
+      "decisions/0002-optional-torch.md",
+  ] },
+]
+
+[project.theme]
+features = [
+  "content.code.copy",
+  "navigation.sections",
+  "navigation.top",
+  "search.highlight",
+  "toc.follow",
+]
+
+[[project.theme.palette]]
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"

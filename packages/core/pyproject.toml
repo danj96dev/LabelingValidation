@@ -1,0 +1,18 @@
+[project]
+name = "mivt-core"
+version = "0.1.0"
+description = "Processing core: I/O, verification, jobs, providers. No Qt."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "SimpleITK>=2.4",
+    "nibabel>=5.3",
+]
+
+[project.scripts]
+mivt = "mivt_core.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

@@ -1,0 +1,28 @@
+# mivt
+
+A native desktop workstation for **verifying medical image segmentations**. It runs fully offline and can
+optionally send jobs to a self-hosted or commercial processing server.
+
+!!! note "Placeholder name"
+    `mivt` (medical imaging verification toolkit) is a working name. Renaming means changing the package
+    names under `packages/` and `build/nuitka/build.py`.
+
+!!! warning "Intended use"
+    Research and engineering QA of segmentation outputs. **Not for diagnostic use.**
+
+## Status
+
+| Milestone | Scope | State |
+|---|---|---|
+| M0 | Packaging spike: PySide6 + VTK + Nuitka on Windows and Linux | Windows passed; Linux pending first CI run |
+| M1 | Core verification engine and `mivt verify` CLI | next |
+| M2 | Job runner, local provider, HTML reports | |
+| M3 | Desktop vertical slice | |
+| M4 | Release hardening: CI builds, SBOM, traceability | |
+| M5 | Minimal remote backend (FastAPI) | |
+
+## Where to read next
+
+- [Getting started](getting-started.md): set up, run, test.
+- [Architecture overview](architecture/overview.md): the one-page picture.
+- [Build & release](build.md): Nuitka builds and smoke tests.

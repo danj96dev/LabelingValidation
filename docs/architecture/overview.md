@@ -1,0 +1,34 @@
+# Architecture overview
+
+The full reasoning is in the [architecture review](review.md). This page is the short version.
+
+```mermaid
+flowchart LR
+  subgraph Desktop["mivt_desktop (PySide6 + VTK)"]
+    UI[Workspaces & viewports] --> Bridge[JobWatcher<br/>events → Qt signals]
+  end
+  Bridge --> P{{ProcessingProvider}}
+  P --> L[LocalProvider<br/>worker subprocess]
+  P -. explicit consent .-> R[RemoteProvider<br/>HTTPS]
+  R --> S[mivt_server<br/>FastAPI]
+  L --> Core[mivt_core<br/>io · verification · reconstruction · reporting]
+  S --> Core
+```
+
+## Rules
+
+1. **`mivt_core` never imports Qt or FastAPI.** `lint-imports` enforces this in CI.
+2. **Jobs reference files by content hash, never by in-memory arrays.** Local and remote execution use one contract,
+   and that is what makes runs reproducible.
+3. **Jobs run in a subprocess** (`spawn`). The UI thread only renders and handles input.
+4. **No automatic upload and no automatic fallback** between local and remote.
+5. **Every result carries provenance**: provider, algorithm version, input hashes, config hash and environment.
+6. **One loader (SimpleITK), one internal convention (LPS).** NiBabel is used only as a cross-check.
+
+## Packages
+
+| Package | Depends on | Role |
+|---|---|---|
+| `mivt_core` | NumPy, SciPy, SimpleITK, NiBabel | algorithms, schemas, jobs, providers, CLI |
+| `mivt_desktop` | `mivt_core`, PySide6-Essentials, VTK | GUI and rendering |
+| `mivt_server` *(M5)* | `mivt_core`, FastAPI | remote execution |

@@ -1,0 +1,44 @@
+# Getting started
+
+## Requirements
+
+- [uv](https://docs.astral.sh/uv/) (it installs the Python version for you)
+- Python **3.12**, pinned in `pyproject.toml`
+- For builds: MSVC Build Tools on Windows; `gcc` and `patchelf` on Linux
+
+## Setup
+
+```sh
+uv sync --all-groups        # creates .venv with Python 3.12 and every dependency group
+```
+
+| Group | Contents |
+|---|---|
+| *(default)* | runtime: `mivt-core`, `mivt-desktop` |
+| `dev` | pytest, pytest-qt, ruff, import-linter |
+| `build` | Nuitka |
+| `docs` | Zensical |
+
+## Everyday commands
+
+```sh
+uv run python -m mivt_desktop                 # launch the desktop app
+uv run python -m mivt_desktop --smoke-test    # self-test, writes smoke-out/smoke.json
+uv run mivt selfcheck                         # CLI: run a demo job in a subprocess
+
+uv run pytest                                 # tests
+uv run ruff check .                           # lint
+uv run lint-imports                           # architecture boundaries
+
+uv run --group docs zensical serve            # docs at http://localhost:8000
+```
+
+## Repository layout
+
+```
+packages/core/      mivt_core     processing, no Qt (enforced by import-linter)
+packages/desktop/   mivt_desktop  PySide6 + VTK application
+tests/                            pytest suites
+build/nuitka/                     reproducible build script
+docs/                             this site (Zensical)
+```

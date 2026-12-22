@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxkbcommon-x11-0 libegl1 libgl1-mesa-dri
+      - run: uv sync --all-groups --locked
+      - run: uv run ruff check .
+      - run: uv run lint-imports
+      - run: xvfb-run -a uv run pytest -q
+      - run: uv run --group docs zensical build --strict
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Build Linux on the oldest supported glibc baseline.
+        os: [windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y patchelf ccache xvfb libxcb-cursor0 libxkbcommon-x11-0 libegl1 libgl1-mesa-dri
+      - run: uv sync --all-groups --locked
+      - run: uv run --group build python build/nuitka/build.py --clean
+      - name: Smoke test (compiled)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a build/out/app.dist/mivt --smoke-test --out smoke-out
+          else
+            build/out/app.dist/mivt.exe --smoke-test --out smoke-out
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mivt-${{ runner.os }}
+          path: |
+            build/out/app.dist
+            build/out/compilation-report.xml
+            smoke-out
+
+  clean-linux:
+    # Run the compiled app in a bare container: no Python, only the X/GL runtime libs.
+    needs: build
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: mivt-Linux }
+      - run: |
+          apt-get update && apt-get install -y --no-install-recommends xvfb xauth libxcb-cursor0 libxkbcommon-x11-0 \
+            libegl1 libgl1 libgl1-mesa-dri libfontconfig1 libdbus-1-3 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+          test ! -x "$(command -v python3)" && echo "no system python: OK"
+          chmod +x build/out/app.dist/mivt
+          xvfb-run -a build/out/app.dist/mivt --smoke-test --out clean-smoke
+          cat clean-smoke/smoke.json

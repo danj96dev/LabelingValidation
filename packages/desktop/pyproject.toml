@@ -1,0 +1,20 @@
+[project]
+name = "mivt-desktop"
+version = "0.1.0"
+description = "Native desktop workstation (PySide6 + VTK)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mivt-core",
+    "PySide6-Essentials>=6.8",
+    "vtk>=9.4",
+]
+
+[project.gui-scripts]
+mivt-desktop = "mivt_desktop.app:main"
+
+[tool.uv.sources]
+mivt-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
