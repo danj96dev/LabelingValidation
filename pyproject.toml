@@ -9,6 +9,7 @@ dependencies = ["mivt-core", "mivt-desktop"]
 dev = [
     "pytest>=8",
     "pytest-qt>=4.4",
+    "hypothesis>=6.100",
     "ruff>=0.8",
     "import-linter>=2.1",
 ]
@@ -32,6 +33,9 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["mivt_core", "mivt_desktop", "conftest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

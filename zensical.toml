@@ -6,6 +6,13 @@ site_dir = "site"
 nav = [
   { "Home" = "index.md" },
   { "Getting started" = "getting-started.md" },
+  { "Usage" = [
+      "usage/verify.md",
+  ] },
+  { "Reference" = [
+      "reference/metrics.md",
+      "reference/profile.md",
+  ] },
   { "Architecture" = [
       "architecture/overview.md",
       "architecture/review.md",

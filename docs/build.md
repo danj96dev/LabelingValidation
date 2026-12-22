@@ -27,8 +27,11 @@ build/out/app.dist/mivt --smoke-test --out smoke-out
 ```
 
 It imports and exercises every native component (NumPy, SciPy, SimpleITK, NiBabel, VTK, Qt), renders both
-viewports offscreen to PNG, runs a Dice job in a **spawned worker subprocess**, checks the result against the analytic
-value, and writes `smoke.json`. Exit code 0 means pass.
+viewports offscreen to PNG, verifies the synthetic demo case in a **spawned worker subprocess** (expecting exactly
+the planted defect and the analytic Dice), and writes `smoke.json`. Exit code 0 means pass.
+
+The same executable is also the CLI: `mivt verify …`, `mivt demo-data …` and `mivt selfcheck` run headless and never
+load Qt (see `build/nuitka/mivt.py`). CI runs `mivt selfcheck` on every compiled build.
 
 !!! tip "Why this matters"
     The first M0 build compiled cleanly but failed at runtime: an over-eager `--nofollow-import-to=*.testing`
@@ -48,7 +51,7 @@ Windows 11, Python 3.12.16, Nuitka 4.4.4, MSVC 14.5, PySide6 6.12.1, VTK 9.7.3 (
 | Metric | Result |
 |---|---|
 | Smoke test, minimal env (no Python on `PATH`) | **pass** |
-| Distribution size | 646 MB, 537 files |
+| Distribution size | 646 MB, 537 files (686 MB after M1 added pydantic) |
 | Build time | ~20 min cold, ~8 min with warm C cache |
 | Start to window (warm) | 0.91 s compiled vs 1.05 s from source |
 | Smoke test wall time (warm) | 2.2 s compiled vs 2.7 s from source |

@@ -39,6 +39,11 @@ jobs:
           else
             build/out/app.dist/mivt.exe --smoke-test --out smoke-out
           fi
+      - name: CLI selfcheck (compiled, headless)
+        shell: bash
+        run: |
+          exe=build/out/app.dist/mivt; [ "$RUNNER_OS" = "Windows" ] && exe=$exe.exe
+          "$exe" selfcheck
       - uses: actions/upload-artifact@v4
         with:
           name: mivt-${{ runner.os }}
@@ -63,3 +68,4 @@ jobs:
           chmod +x build/out/app.dist/mivt
           xvfb-run -a build/out/app.dist/mivt --smoke-test --out clean-smoke
           cat clean-smoke/smoke.json
+          build/out/app.dist/mivt selfcheck

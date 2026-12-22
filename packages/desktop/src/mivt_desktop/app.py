@@ -47,7 +47,6 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         from mivt_core.phantoms import intensity_from_mask, sphere_mask
-
         from mivt_desktop.viewers import SliceView, SurfaceView
         from mivt_desktop.vtk_bridge import sitk_to_vtk
 
@@ -97,16 +96,16 @@ class MainWindow(QMainWindow):
         self.surface_view.set_mask(self.mask)
 
     def start_job(self):
-        from mivt_core.worker import run_offset_sphere_dice
+        from mivt_core.worker import run_demo_verification
 
-        self.status.setText("Running Dice job in worker subprocess (local)…")
-        self.runner.start(run_offset_sphere_dice)
+        self.status.setText("Verifying demo case in worker subprocess (local)...")
+        self.runner.start(run_demo_verification)
 
     def _on_job(self, r: dict):
         self.job_result = r
         self.status.setText(
-            f"Local job done: Dice {r['dice']:.4f} (analytic {r['analytic']:.4f}), "
-            f"worker pid {r['pid']}"
+            f"Local job done: verdict {r['verdict']}, sphere Dice {r['dice']:.4f} "
+            f"(analytic {r['analytic']:.4f}), worker pid {r['pid']}"
         )
 
 
@@ -187,11 +186,12 @@ def run_smoke_test(app: QApplication, win: MainWindow, out: Path) -> None:
             return
         report["job"] = r
         report["job_s"] = round(job_s, 3)
+        from mivt_core.worker import selfcheck_ok
+
         ok = (
             "error" not in r
             and "error" not in report["libs"]
-            and abs(r["dice"] - r["analytic"]) < 0.02
-            and r["pid"] != r["parent_pid"]
+            and selfcheck_ok(r)
             and report["slice_png_bytes"] > 1000
             and report["surface_png_bytes"] > 1000
         )

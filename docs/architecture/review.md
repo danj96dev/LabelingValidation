@@ -96,7 +96,7 @@ see [ADR 0002](../decisions/0002-optional-torch.md).
 "HD95" alone has at least three common definitions, and empty-mask behavior is undefined in most libraries. For a
 verification product, those definitions are part of the requirements.
 
-**Decision:** a written metric specification (`docs/reference/metrics.md`, M1) with per-metric formulas, a fixed rule for empty
+**Decision:** a written metric specification ([metric specification](../reference/metrics.md)) with per-metric formulas, a fixed rule for empty
 prediction/reference masks, the surface definition (boundary voxels on the 6- or 18-neighborhood, distances in mm
 using spacing), and float64 throughout. Every metric gets known-answer tests against analytic phantoms (section 6).
 

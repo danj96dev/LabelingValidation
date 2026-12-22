@@ -1,16 +1,108 @@
-"""Overlap metrics. M0 placeholder; the full spec lands in M1 (docs/reference/metrics.md)."""
+"""Segmentation metrics, implemented exactly as specified in docs/reference/metrics.md.
+
+All functions take boolean arrays in SimpleITK array order (z, y, x) and spacing in
+(x, y, z) mm, i.e. `img.GetSpacing()`. Computation is float64.
+Bump METRIC_SPEC_VERSION when any definition changes.
+"""
 
 from __future__ import annotations
 
 import numpy as np
 import SimpleITK as sitk
+from scipy import ndimage
+
+METRIC_SPEC_VERSION = "1"
+
+LIMITATIONS = [
+    "Surface distances are measured between boundary-voxel centres (face connectivity), "
+    "not between continuous surfaces; expect errors up to about one voxel diagonal.",
+    "NSD weights boundary voxels equally rather than by surface area; anisotropic grids bias it.",
+    "Masks must share the same voxel grid; no resampling is performed.",
+]
+
+_FACE = ndimage.generate_binary_structure(3, 1)
+_FULL = ndimage.generate_binary_structure(3, 3)
+
+
+def voxel_volume_ml(spacing_xyz) -> float:
+    return float(np.prod(spacing_xyz)) / 1000.0
+
+
+def boundary(mask: np.ndarray) -> np.ndarray:
+    """MET-SURF: foreground voxels with a face-neighbour in background or outside the array."""
+    eroded = ndimage.binary_erosion(mask, structure=_FACE, border_value=0)
+    return mask & ~eroded
+
+
+def components(mask: np.ndarray) -> int:
+    """Connected components with full (26) connectivity."""
+    return int(ndimage.label(mask, structure=_FULL)[1])
+
+
+def bbox_index(mask: np.ndarray) -> list[int] | None:
+    """Inclusive bounding box as [x0, y0, z0, x1, y1, z1] in index space."""
+    idx = np.argwhere(mask)
+    if idx.size == 0:
+        return None
+    lo, hi = idx.min(0), idx.max(0)
+    return [int(lo[2]), int(lo[1]), int(lo[0]), int(hi[2]), int(hi[1]), int(hi[0])]
+
+
+def _crop_pair(a: np.ndarray, b: np.ndarray):
+    """Crop to the union bounding box plus a one-voxel margin; exact for all surface metrics."""
+    idx = np.argwhere(a | b)
+    lo = np.maximum(idx.min(0) - 1, 0)
+    hi = np.minimum(idx.max(0) + 2, a.shape)
+    sl = tuple(slice(int(lo_), int(hi_)) for lo_, hi_ in zip(lo, hi, strict=True))
+    return a[sl], b[sl]
+
+
+def surface_distances(a: np.ndarray, b: np.ndarray, spacing_xyz) -> tuple[np.ndarray, np.ndarray]:
+    """Directed distances (mm): every boundary voxel of a -> nearest boundary voxel of b, and back.
+
+    Both masks must be non-empty.
+    """
+    a, b = _crop_pair(a, b)
+    sampling = tuple(float(s) for s in spacing_xyz[::-1])
+    ba, bb = boundary(a), boundary(b)
+    dist_to_b = ndimage.distance_transform_edt(~bb, sampling=sampling)
+    dist_to_a = ndimage.distance_transform_edt(~ba, sampling=sampling)
+    return dist_to_b[ba], dist_to_a[bb]
+
+
+def compare(pred: np.ndarray, ref: np.ndarray, spacing_xyz, nsd_tolerance_mm: float) -> dict:
+    """All comparison metrics for one label. Empty-mask rules follow the spec (MET-EMPTY)."""
+    n_p, n_r = int(pred.sum()), int(ref.sum())
+    vml = voxel_volume_ml(spacing_xyz)
+    out = {
+        "volume_diff_ml": (n_p - n_r) * vml,
+        "volume_diff_rel": (n_p - n_r) / n_r if n_r else None,
+        "nsd_tolerance_mm": float(nsd_tolerance_mm),
+    }
+    if n_p == 0 and n_r == 0:
+        return out | {"dice": 1.0, "jaccard": 1.0, "hd_mm": 0.0, "hd95_mm": 0.0,
+                      "assd_mm": 0.0, "nsd": 1.0}
+    if n_p == 0 or n_r == 0:
+        return out | {"dice": 0.0, "jaccard": 0.0, "hd_mm": None, "hd95_mm": None,
+                      "assd_mm": None, "nsd": 0.0}
+
+    inter = int(np.logical_and(pred, ref).sum())
+    d_pr, d_rp = surface_distances(pred, ref, spacing_xyz)
+    n_surf = d_pr.size + d_rp.size
+    return out | {
+        "dice": 2.0 * inter / (n_p + n_r),
+        "jaccard": inter / (n_p + n_r - inter),
+        "hd_mm": float(max(d_pr.max(), d_rp.max())),
+        "hd95_mm": float(max(np.percentile(d_pr, 95), np.percentile(d_rp, 95))),
+        "assd_mm": float((d_pr.sum() + d_rp.sum()) / n_surf),
+        "nsd": float(
+            ((d_pr <= nsd_tolerance_mm).sum() + (d_rp <= nsd_tolerance_mm).sum()) / n_surf
+        ),
+    }
 
 
 def dice(a: sitk.Image, b: sitk.Image, label: int = 1) -> float:
-    """Dice coefficient for one label. Both masks empty is defined as 1.0."""
+    """Convenience wrapper on images (used by the smoke job)."""
     x = sitk.GetArrayViewFromImage(a) == label
     y = sitk.GetArrayViewFromImage(b) == label
-    denom = int(x.sum()) + int(y.sum())
-    if denom == 0:
-        return 1.0
-    return float(2 * np.logical_and(x, y).sum() / denom)
+    return compare(x, y, a.GetSpacing(), 1.0)["dice"]

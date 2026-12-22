@@ -24,7 +24,9 @@ uv sync --all-groups        # creates .venv with Python 3.12 and every dependenc
 ```sh
 uv run python -m mivt_desktop                 # launch the desktop app
 uv run python -m mivt_desktop --smoke-test    # self-test, writes smoke-out/smoke.json
-uv run mivt selfcheck                         # CLI: run a demo job in a subprocess
+uv run mivt demo-data demo/                   # synthetic case with planted defects
+uv run mivt verify demo/prediction.nii.gz --reference demo/reference.nii.gz --profile demo/profile.toml
+uv run mivt selfcheck                         # verify the demo case in a worker subprocess
 
 uv run pytest                                 # tests
 uv run ruff check .                           # lint

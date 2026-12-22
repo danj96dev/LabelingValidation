@@ -1,0 +1,59 @@
+# Verify a segmentation
+
+```sh
+mivt verify PREDICTION [--image IMAGE] [--reference REFERENCE] [--profile PROFILE.toml]
+            [--out result.json] [--json]
+```
+
+| Input | Effect |
+|---|---|
+| `PREDICTION` only | single-mask checks: label map, volumes, components, orientation, header cross-check |
+| `--image` | also checks that the mask is on the image's voxel grid |
+| `--reference` | also computes the [comparison metrics](../reference/metrics.md) per label and applies thresholds |
+| `--profile` | the [rules](../reference/profile.md); without it, metrics are reported but no thresholds are applied |
+
+**Exit codes:** `0` pass, `1` fail, `2` usage or input error. Usable directly in CI.
+
+## Try it
+
+```sh
+uv run mivt demo-data demo/
+uv run mivt verify demo/prediction.nii.gz --image demo/image.nii.gz \
+    --reference demo/reference.nii.gz --profile demo/profile.toml --out demo/result.json
+```
+
+```text
+verdict: FAIL  (1 errors, 0 warnings)
+  [1] sphere               33.49 mL  dice 0.9249  hd95 1.79 mm  nsd 0.545
+  [2] box                   9.63 mL  dice 0.9984  hd95 0.00 mm  nsd 0.994
+  ERROR   labels.components: box: 2 connected components (max 1)
+```
+
+The demo prediction has two planted defects. The sphere is shifted by 2 mm, and its Dice matches the analytic 0.9251.
+The box has a small detached fragment: HD95 ignores it, but `max_components` catches it.
+
+## Result file
+
+`result.json` follows schema version 1 (`mivt_core/schemas.py`):
+
+| Field | Contents |
+|---|---|
+| `verdict`, `counts` | pass/fail and the number of findings per severity |
+| `findings[]` | `check` id, `severity`, `message`, and optional `label`, `value`, `limit` |
+| `labels[]` | per label: prediction and reference stats (voxels, mL, components, bounding box) and `comparison` metrics |
+| `provenance` | SHA-256 of every input, profile and profile hash, metric spec version, tool and library versions, platform, timestamps, limitations |
+
+Two runs on the same inputs produce identical results apart from timestamps; a test enforces this.
+
+## Check ids
+
+| Id | Severity | Meaning |
+|---|---|---|
+| `geometry.size` / `.spacing` / `.origin` / `.direction` | error | inputs are not on the same voxel grid; comparison is skipped (`compare.skipped`) |
+| `geometry.reader_disagreement` | error | SimpleITK and NiBabel place the volume differently: ambiguous header |
+| `geometry.qform_sform_conflict` | warning | NIfTI qform and sform disagree |
+| `geometry.anisotropy`, `geometry.oblique` | warning | surface metrics less reliable / oblique volume |
+| `mask.dtype` | error | mask is not an integer image |
+| `labels.unexpected` / `labels.missing` | error | label map violations |
+| `labels.volume_range` / `labels.components` | error | profile limits |
+| `compare.<metric>` | error | threshold failed, or metric undefined |

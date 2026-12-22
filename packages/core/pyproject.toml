@@ -8,6 +8,7 @@ dependencies = [
     "scipy>=1.13",
     "SimpleITK>=2.4",
     "nibabel>=5.3",
+    "pydantic>=2.9",
 ]
 
 [project.scripts]
