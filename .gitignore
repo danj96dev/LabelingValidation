@@ -11,3 +11,6 @@ smoke-out/
 build/out/
 *.build/
 *.dist/
+.impeccable/tmp/
+.impeccable/*.out
+.impeccable/reference/

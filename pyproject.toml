@@ -34,6 +34,9 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
 
+[tool.ruff.lint.per-file-ignores]
+"packages/desktop/src/mivt_desktop/theme.py" = ["E501"]  # Qt stylesheet lines
+
 [tool.ruff.lint.isort]
 known-first-party = ["mivt_core", "mivt_desktop", "conftest"]
 

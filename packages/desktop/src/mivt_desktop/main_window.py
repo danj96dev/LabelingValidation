@@ -1,0 +1,794 @@
+"""The workstation window: case queue | four views with overview rulers | inspector."""
+
+from __future__ import annotations
+
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QFileDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenuBar,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSplitter,
+    QStackedWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mivt_core.profile import Profile, load_profile
+from mivt_desktop import __version__, theme
+from mivt_desktop import data as D
+from mivt_desktop.jobs import Job, VerifyService
+from mivt_desktop.panels import CaseQueue, Inspector
+from mivt_desktop.ruler import OverviewRuler
+from mivt_desktop.viewers import SliceView, SurfaceView, build_surfaces, overlay_lut, to_vtk
+
+MODES = ("agreement", "outlines", "labels")
+CACHE_SIZE = 4
+
+
+@dataclass
+class Loaded:
+    data: D.CaseData
+    image_vtk: object
+    overlay_vtk: dict
+    surfaces: dict
+
+
+class _LoadSignals(QObject):
+    done = Signal(str, object)
+    failed = Signal(str, str)
+
+
+class _LoadTask(QRunnable):
+    def __init__(self, ref: D.CaseRef):
+        super().__init__()
+        self.ref = ref
+        self.signals = _LoadSignals()
+
+    def run(self):
+        try:
+            d = D.load_case(self.ref)
+            loaded = Loaded(
+                data=d,
+                image_vtk=to_vtk(d.image, d.spacing, d.origin),
+                overlay_vtk={m: to_vtk(v, d.spacing, d.origin) for m, v in d.overlays.items()},
+                surfaces=build_surfaces(d),
+            )
+            self.signals.done.emit(self.ref.id, loaded)
+        except Exception as exc:  # noqa: BLE001 - shown in the UI
+            self.signals.failed.emit(self.ref.id, f"{type(exc).__name__}: {exc}")
+
+
+class MainWindow(QMainWindow):
+    caseShown = Signal(str)
+
+    def __init__(self, tokens: theme.Tokens = theme.GRAPHITE):
+        super().__init__()
+        self.t = tokens
+        self.setWindowTitle("mivt")
+        self.resize(1440, 900)
+        self.cases: list[D.CaseRef] = []
+        self.profile_path: Path | None = None
+        self.profile = Profile()
+        self.index = -1
+        self.cache: OrderedDict[str, Loaded] = OrderedDict()
+        self.loading: set[str] = set()
+        self.results: dict[str, dict] = {}
+        self.current: Loaded | None = None
+        self.position = (0.0, 0.0, 0.0)
+        self.window_level: tuple[float, float] | None = None
+        self.mode = "agreement"
+        self.overlay_on = True
+        self.opacity = 0.45
+        self.visible: set[int] | None = None
+        self.active_axis = 2
+        self.finding_cursor = -1
+        self.pool = QThreadPool.globalInstance()
+        self.jobs = VerifyService(self)
+        self.jobs.started.connect(self._job_started)
+        self.jobs.finished.connect(self._job_finished)
+        self.jobs.failed.connect(self._job_failed)
+        self.jobs.cancelled.connect(self._jobs_cancelled)
+        self.jobs.idle.connect(self._jobs_idle)
+        self._job_t0: dict[str, float] = {}
+        self._build_ui()
+        self._build_actions()
+        self._set_enabled(False)
+
+    # ============================================================== layout
+    def _build_ui(self):
+        root = QWidget()
+        root.setObjectName("Root")
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._top_bar())
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setRange(0, 0)
+        self.progress.setFixedHeight(2)
+        self.progress.setVisible(False)
+        outer.addWidget(self.progress)
+
+        self.queue = CaseQueue(self.t)
+        self.queue.caseActivated.connect(self.go_to)
+        self.inspector = Inspector(self.t)
+        self.inspector.findingActivated.connect(self._jump_to_finding)
+        self.inspector.labelSelected.connect(self._jump_to_label)
+        self.inspector.visibilityChanged.connect(self._set_visible)
+
+        self.center = QStackedWidget()
+        self.center.addWidget(self._empty_state())
+        self.center.addWidget(self._views())
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setHandleWidth(1)
+        split.setChildrenCollapsible(False)
+        split.addWidget(self.queue)
+        split.addWidget(self.center)
+        split.addWidget(self.inspector)
+        self.queue.setMinimumWidth(220)
+        self.inspector.setMinimumWidth(320)
+        split.setStretchFactor(1, 1)
+        split.setSizes([250, 850, 350])
+        outer.addWidget(split, 1)
+        self.setCentralWidget(root)
+
+        sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        self.st_worker = QLabel("Idle")
+        self.st_profile = QLabel("")
+        self.st_profile.setFont(theme.mono_font(8.5))
+        self.st_cursor = QLabel("")
+        self.st_cursor.setFont(theme.mono_font(8.5))
+        for w in (self.st_worker, self.st_profile):
+            sb.addWidget(w)
+        sb.addPermanentWidget(self.st_cursor)
+        sb.addPermanentWidget(QLabel("Research use only · not for diagnostic use"))
+
+    def _top_bar(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("TopBar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        bar.setFixedHeight(40)
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(12, 0, 12, 0)
+        h.setSpacing(8)
+        mark = QLabel("mivt")
+        f = theme.ui_font()
+        f.setWeight(f.Weight.Bold)
+        mark.setFont(f)
+        h.addWidget(mark)
+        # Menus live inside the one top bar: no separate menu row.
+        self.menu_bar = QMenuBar()
+        self.menu_bar.setNativeMenuBar(False)
+        h.addWidget(self.menu_bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        h.addSpacing(4)
+        self.btn_prev = QToolButton()
+        self.btn_next = QToolButton()
+        for b, tip in ((self.btn_prev, "Previous case (K)"), (self.btn_next, "Next case (J)")):
+            b.setToolTip(tip)
+            b.setFixedWidth(30)
+            h.addWidget(b)
+        self.btn_prev.clicked.connect(lambda: self.step_case(-1))
+        self.btn_next.clicked.connect(lambda: self.step_case(1))
+        self.case_counter = QLabel("")
+        self.case_counter.setFont(theme.mono_font(9))
+        self.case_counter.setObjectName("Muted")
+        h.addWidget(self.case_counter)
+        self.case_title = QLabel("No dataset open")
+        self.case_title.setObjectName("CaseTitle")
+        h.addWidget(self.case_title)
+        h.addStretch()
+
+        self.seg = QButtonGroup(self)
+        self.seg.setExclusive(True)
+        seg_box = QHBoxLayout()
+        seg_box.setSpacing(0)
+        for i, (mode, text, key) in enumerate((("agreement", "Agreement", "1"),
+                                               ("outlines", "Outlines", "2"),
+                                               ("labels", "Labels", "3"))):
+            b = QToolButton()
+            b.setText(text)
+            b.setCheckable(True)
+            b.setToolTip(f"Overlay: {text.lower()} ({key})")
+            b.setObjectName("SegFirst" if i == 0 else "SegLast" if i == 2 else "Seg")
+            b.clicked.connect(lambda _=False, m=mode: self.set_mode(m))
+            self.seg.addButton(b, i)
+            seg_box.addWidget(b)
+        self.seg.button(0).setChecked(True)
+        h.addLayout(seg_box)
+        h.addSpacing(8)
+        self.wl_label = QLabel("")
+        self.wl_label.setFont(theme.mono_font(9))
+        self.wl_label.setObjectName("Muted")
+        self.wl_label.setToolTip("Window / level. Right-drag in a slice view to adjust.")
+        h.addWidget(self.wl_label)
+        h.addSpacing(8)
+        self.btn_verify = QPushButton("Verify")
+        self.btn_verify.setObjectName("Primary")
+        self.btn_verify.setToolTip("Verify this case (V)")
+        self.btn_verify.clicked.connect(self.verify_current)
+        self.btn_all = QPushButton("Verify all")
+        self.btn_all.setToolTip("Verify every case in the queue (Shift+V)")
+        self.btn_all.clicked.connect(self.verify_all)
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setToolTip("Stop running and queued jobs (Esc)")
+        self.btn_cancel.clicked.connect(self.jobs.cancel)
+        self.btn_cancel.setEnabled(False)
+        for b in (self.btn_verify, self.btn_all, self.btn_cancel):
+            h.addWidget(b)
+        h.addSpacing(12)
+        self.location = QLabel("Local")
+        self.location.setObjectName("Location")
+        self.location.setToolTip("Processing runs on this computer. No data leaves it.")
+        self.location.setFixedHeight(22)
+        h.addWidget(self.location, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._refresh_icons()
+        return bar
+
+    def _refresh_icons(self):
+        self.btn_prev.setIcon(theme.icon("prev", self.t.text))
+        self.btn_next.setIcon(theme.icon("next", self.t.text))
+
+    def _empty_state(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.addStretch()
+        title = QLabel("Open a dataset to start reviewing")
+        f = theme.ui_font()
+        f.setPointSizeF(13)
+        f.setWeight(f.Weight.DemiBold)
+        title.setFont(f)
+        body = QLabel(
+            "Choose a folder of cases: one subfolder per case, each holding image, prediction\n"
+            "and (optionally) reference NIfTI files. A profile.toml next to them sets the rules.")
+        body.setObjectName("Muted")
+        row = QHBoxLayout()
+        b_open = QPushButton("Open folder…")
+        b_open.setObjectName("Primary")
+        b_open.clicked.connect(self.open_dialog)
+        b_demo = QPushButton("Create demo dataset…")
+        b_demo.clicked.connect(self.create_demo)
+        row.addWidget(b_open)
+        row.addWidget(b_demo)
+        row.addStretch()
+        keys = QLabel("J / K  next / previous case     ↑ / ↓  slice     V  verify     "
+                      "1 2 3  overlay mode     N  next finding")
+        keys.setObjectName("Muted")
+        keys.setFont(theme.mono_font(8.5))
+        box = QVBoxLayout()
+        box.setSpacing(10)
+        for x in (title, body):
+            box.addWidget(x)
+        box.addLayout(row)
+        box.addSpacing(16)
+        box.addWidget(keys)
+        hb = QHBoxLayout()
+        hb.addStretch()
+        hb.addLayout(box)
+        hb.addStretch()
+        v.addLayout(hb)
+        v.addStretch()
+        return w
+
+    def _views(self) -> QWidget:
+        w = QWidget()
+        w.setObjectName("Grid")
+        grid = QGridLayout(w)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(1)
+        self.slice_views: dict[int, SliceView] = {}
+        self.rulers: dict[int, OverviewRuler] = {}
+        for axis, (r, c) in ((2, (0, 0)), (0, (0, 1)), (1, (1, 0))):
+            view = SliceView(axis)
+            ruler = OverviewRuler(axis, self.t)
+            ruler.sliceRequested.connect(self._slice_requested)
+            view.picked.connect(self.set_position)
+            view.hovered.connect(self._hover)
+            view.sliceStep.connect(self.step_slice)
+            view.windowLevelDrag.connect(self._wl_drag)
+            view.activated.connect(lambda v: self._activate(v.axis))
+            cell = QWidget()
+            hl = QHBoxLayout(cell)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.setSpacing(0)
+            hl.addWidget(view, 1)
+            hl.addWidget(ruler)
+            grid.addWidget(cell, r, c)
+            self.slice_views[axis], self.rulers[axis] = view, ruler
+        self.surface = SurfaceView()
+        cell = QWidget()
+        hl = QHBoxLayout(cell)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(0)
+        hl.addWidget(self.surface, 1)
+        pad = OverviewRuler(-1, self.t)  # empty strip: keeps the right edge of the grid even
+        pad.setToolTip("")
+        pad.setCursor(Qt.CursorShape.ArrowCursor)
+        hl.addWidget(pad)
+        grid.addWidget(cell, 1, 1)
+        return w
+
+    # ============================================================== actions & shortcuts
+    def _build_actions(self):
+        mb = self.menu_bar
+
+        def act(menu, text, slot, keys=(), checkable=False):
+            a = QAction(text, self)
+            a.setShortcuts([QKeySequence(k) for k in keys])
+            a.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+            a.setCheckable(checkable)
+            a.triggered.connect(slot)
+            menu.addAction(a)
+            self.addAction(a)
+            return a
+
+        m = mb.addMenu("&File")
+        act(m, "Open folder…", self.open_dialog, ["Ctrl+O"])
+        act(m, "Create demo dataset…", self.create_demo)
+        m.addSeparator()
+        act(m, "Quit", self.close, ["Ctrl+Q"])
+
+        m = mb.addMenu("&Case")
+        act(m, "Next case", lambda: self.step_case(1), ["J", "PgDown"])
+        act(m, "Previous case", lambda: self.step_case(-1), ["K", "PgUp"])
+        m.addSeparator()
+        act(m, "Next slice", lambda: self.step_slice(self.active_axis, 1), ["Up"])
+        act(m, "Previous slice", lambda: self.step_slice(self.active_axis, -1), ["Down"])
+        act(m, "Forward 5 slices", lambda: self.step_slice(self.active_axis, 5), ["Shift+Up"])
+        act(m, "Back 5 slices", lambda: self.step_slice(self.active_axis, -5), ["Shift+Down"])
+        m.addSeparator()
+        act(m, "Next finding", lambda: self.step_finding(1), ["N"])
+        act(m, "Previous finding", lambda: self.step_finding(-1), ["Shift+N"])
+
+        m = mb.addMenu("&View")
+        group = QActionGroup(self)
+        self.mode_actions = {}
+        for mode, key in zip(MODES, "123", strict=True):
+            a = act(m, f"{mode.capitalize()} overlay", lambda _=False, md=mode: self.set_mode(md),
+                    [key], checkable=True)
+            group.addAction(a)
+            self.mode_actions[mode] = a
+        self.mode_actions["agreement"].setChecked(True)
+        act(m, "Show overlay", self.toggle_overlay, ["O"])
+        act(m, "More opaque overlay", lambda: self.nudge_opacity(0.1), ["]"])
+        act(m, "Less opaque overlay", lambda: self.nudge_opacity(-0.1), ["["])
+        m.addSeparator()
+        self.act_cross = act(m, "Crosshair", self.toggle_crosshair, ["C"], checkable=True)
+        self.act_cross.setChecked(True)
+        act(m, "Reset views", self.reset_views, ["R"])
+        act(m, "Reset window/level", self.reset_wl, ["W"])
+        m.addSeparator()
+        act(m, "Light theme", self.toggle_theme, ["T"])
+
+        m = mb.addMenu("&Verify")
+        act(m, "Verify case", self.verify_current, ["V"])
+        act(m, "Verify all cases", self.verify_all, ["Shift+V"])
+        act(m, "Cancel", self.jobs.cancel, ["Esc"])
+
+        m = mb.addMenu("&Help")
+        act(m, "Keyboard shortcuts", self.show_shortcuts, ["F1"])
+        act(m, "About mivt", self.show_about)
+
+    def _set_enabled(self, on: bool):
+        for w in (self.btn_prev, self.btn_next, self.btn_verify, self.btn_all):
+            w.setEnabled(on)
+        for b in self.seg.buttons():
+            b.setEnabled(on)
+
+    # ============================================================== dataset
+    def open_dialog(self):
+        folder = QFileDialog.getExistingDirectory(self, "Open dataset folder")
+        if folder:
+            self.open_folder(folder)
+
+    def create_demo(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose an empty folder for demo data")
+        if not folder:
+            return
+        from mivt_core.phantoms import demo_dataset
+
+        self.statusBar().showMessage("Writing 10 synthetic cases…")
+        QApplication.processEvents()
+        demo_dataset(Path(folder) / "mivt-demo", n_cases=10)
+        self.open_folder(Path(folder) / "mivt-demo")
+
+    def open_folder(self, folder: str | Path):
+        cases, profile = D.discover(folder)
+        if not cases:
+            QMessageBox.warning(self, "No cases found",
+                                f"No case with a prediction NIfTI was found in\n{folder}")
+            return
+        self.jobs.cancel()
+        self.cases, self.profile_path = cases, profile
+        try:
+            self.profile = load_profile(profile) if profile else Profile()
+            pname = (f"profile {self.profile.name} · {self.profile.sha256()[:8]}" if profile
+                     else "no profile (metrics only, no thresholds)")
+        except Exception as exc:  # noqa: BLE001
+            self.profile, pname = Profile(), f"profile error: {exc}"
+        self.st_profile.setText(pname)
+        self.cache.clear()
+        self.results.clear()
+        self.queue.set_cases([c.id for c in cases])
+        self.setWindowTitle(f"mivt · {Path(folder).name}")
+        self.center.setCurrentIndex(1)
+        self._set_enabled(True)
+        self.index = -1
+        self.go_to(0)
+
+    # ============================================================== case navigation
+    def step_case(self, delta: int):
+        if self.cases:
+            self.go_to(max(0, min(len(self.cases) - 1, self.index + delta)))
+
+    def go_to(self, i: int):
+        if not self.cases or i == self.index and self.current is not None:
+            return
+        self.index = i
+        ref = self.cases[i]
+        self.queue.set_current(i)
+        self.case_counter.setText(f"{i + 1} / {len(self.cases)}")
+        self.case_title.setText(ref.id)
+        if ref.id in self.cache:
+            self._show(self.cache[ref.id])
+        else:
+            self.statusBar().showMessage(f"Loading {ref.id}…")
+            self._load(ref)
+        for j in (i + 1, i - 1):
+            if 0 <= j < len(self.cases):
+                self._load(self.cases[j])
+
+    def _load(self, ref: D.CaseRef):
+        if ref.id in self.cache or ref.id in self.loading:
+            return
+        self.loading.add(ref.id)
+        task = _LoadTask(ref)
+        task.signals.done.connect(self._loaded)
+        task.signals.failed.connect(self._load_failed)
+        self.pool.start(task)
+
+    def _loaded(self, case_id: str, loaded: Loaded):
+        self.loading.discard(case_id)
+        self.cache[case_id] = loaded
+        while len(self.cache) > CACHE_SIZE:
+            oldest = next(iter(self.cache))
+            if self.current is not None and oldest == self.current.data.ref.id:
+                self.cache.move_to_end(oldest)
+                continue
+            self.cache.popitem(last=False)
+        if 0 <= self.index < len(self.cases) and self.cases[self.index].id == case_id:
+            self.statusBar().clearMessage()
+            self._show(loaded)
+
+    def _load_failed(self, case_id: str, msg: str):
+        self.loading.discard(case_id)
+        row = next((r for r, c in enumerate(self.cases) if c.id == case_id), None)
+        if row is not None:
+            self.queue.set_state(row, "error")
+        if self.cases and self.cases[self.index].id == case_id:
+            self.inspector.set_verdict("none", "Could not load", msg)
+
+    def _show(self, loaded: Loaded):
+        prev = self.current
+        d = loaded.data
+        same_grid = (prev is not None and prev.data.shape_xyz == d.shape_xyz
+                     and np.allclose(prev.data.spacing, d.spacing))
+        self.current = loaded
+        if self.window_level is None:
+            lo, hi = d.intensity_range
+            self.window_level = (max(hi - lo, 1.0), (hi + lo) / 2)
+        if not same_grid:
+            self.position = d.center_mm()
+        for axis, view in self.slice_views.items():
+            view.set_case(d, loaded.image_vtk, loaded.overlay_vtk[self.mode], keep_camera=same_grid)
+            self.rulers[axis].set_data(d.missed[axis], d.extra[axis], d.extent[axis])
+        self.surface.set_surfaces(loaded.surfaces, keep_camera=same_grid)
+        self.visible = None
+        self._refresh_overlay()
+        self._apply_wl()
+        self.set_position(self.position)
+        self._refresh_inspector()
+        self.slice_views[self.active_axis].setFocus()  # not the Prev button
+        self.caseShown.emit(d.ref.id)
+
+    # ============================================================== position & slices
+    def set_position(self, p_mm):
+        if self.current is None:
+            return
+        d = self.current.data
+        idx = d.to_index(p_mm)
+        self.position = tuple(float(v) for v in p_mm)
+        for axis, view in self.slice_views.items():
+            view.set_position(self.position)
+            self.rulers[axis].set_current(idx[axis])
+        self.surface.set_position(self.position)
+        self._render_all()
+
+    def step_slice(self, axis: int, delta: int):
+        if self.current is None:
+            return
+        d = self.current.data
+        idx = list(d.to_index(self.position))
+        idx[axis] = int(np.clip(idx[axis] + delta, 0, d.shape_xyz[axis] - 1))
+        p = list(self.position)
+        p[axis] = d.to_mm(idx)[axis]
+        self.set_position(tuple(p))
+
+    def _slice_requested(self, axis: int, index: int):
+        if self.current is None:
+            return
+        idx = list(self.current.data.to_index(self.position))
+        idx[axis] = index
+        p = list(self.position)
+        p[axis] = self.current.data.to_mm(idx)[axis]
+        self._activate(axis)
+        self.set_position(tuple(p))
+
+    def _activate(self, axis):
+        if isinstance(axis, int):
+            self.active_axis = axis
+
+    def _hover(self, p_mm):
+        if self.current is None:
+            return
+        d = self.current.data
+        x, y, z = d.to_index(p_mm)
+        val = d.image[z, y, x]
+        pl = int(d.prediction[z, y, x])
+        parts = [f"{p_mm[0]:7.1f} {p_mm[1]:7.1f} {p_mm[2]:7.1f} mm", f"I {val:7.1f}",
+                 f"pred {self.profile.label_name(pl) if pl else '–'}"]
+        if d.reference is not None:
+            rl = int(d.reference[z, y, x])
+            parts.append(f"ref {self.profile.label_name(rl) if rl else '–'}")
+        self.st_cursor.setText("   ".join(parts))
+
+    def _render_all(self):
+        for v in self.slice_views.values():
+            v.render()
+        self.surface.render()
+
+    def reset_views(self):
+        for v in self.slice_views.values():
+            v.reset_camera()
+        self.surface.reset_camera()
+        self._render_all()
+
+    # ============================================================== overlay & window/level
+    def set_mode(self, mode: str):
+        self.mode = mode
+        self.seg.button(MODES.index(mode)).setChecked(True)
+        self.mode_actions[mode].setChecked(True)
+        self._refresh_overlay()
+        self._render_all()
+
+    def toggle_overlay(self):
+        self.overlay_on = not self.overlay_on
+        self._refresh_overlay()
+        self._render_all()
+
+    def nudge_opacity(self, delta: float):
+        self.opacity = float(np.clip(self.opacity + delta, 0.1, 1.0))
+        self._refresh_overlay()
+        self._render_all()
+
+    def _set_visible(self, visible: set[int]):
+        self.visible = visible
+        self.surface.set_visible_labels(visible)
+        self._refresh_overlay()
+        self._render_all()
+
+    def _refresh_overlay(self):
+        if self.current is None:
+            return
+        lut = overlay_lut(self.mode, self.opacity, self.visible)
+        for v in self.slice_views.values():
+            v.set_overlay(self.current.overlay_vtk[self.mode], lut, self.overlay_on)
+
+    def toggle_crosshair(self):
+        for v in self.slice_views.values():
+            v.set_crosshair_visible(self.act_cross.isChecked())
+        self._render_all()
+
+    def _wl_drag(self, dx: float, dy: float):
+        if self.current is None or self.window_level is None:
+            return
+        lo, hi = self.current.data.intensity_range
+        k = max(hi - lo, 1.0) / 400
+        w, lvl = self.window_level
+        self.window_level = (max(1.0, w + dx * k * 2), lvl - dy * k * 2)
+        self._apply_wl()
+        self._render_all()
+
+    def reset_wl(self):
+        if self.current is None:
+            return
+        lo, hi = self.current.data.intensity_range
+        self.window_level = (max(hi - lo, 1.0), (hi + lo) / 2)
+        self._apply_wl()
+        self._render_all()
+
+    def _apply_wl(self):
+        if self.window_level is None:
+            return
+        w, lvl = self.window_level
+        for v in self.slice_views.values():
+            v.set_window_level(w, lvl)
+        self.wl_label.setText(f"W {w:.0f}  L {lvl:.0f}")
+
+    # ============================================================== inspector
+    def _refresh_inspector(self):
+        if self.current is None:
+            return
+        d = self.current.data
+        res = self.results.get(d.ref.id)
+        vml = float(np.prod(d.spacing)) / 1000
+        names = {lab: self.profile.label_name(lab) for lab in d.labels}
+        stats: dict[int, dict] = {}
+        for lab in d.labels:
+            stats[lab] = {"pred_ml": float((d.prediction == lab).sum()) * vml,
+                          "ref_ml": (float((d.reference == lab).sum()) * vml
+                                     if d.reference is not None else None)}
+        if res:
+            failed_dice = {f.get("label") for f in res["findings"] if f["check"] == "compare.dice"}
+            for lr in res["labels"]:
+                s = stats.setdefault(lr["label"], {})
+                names[lr["label"]] = lr["name"]
+                if lr.get("comparison"):
+                    s["dice"] = lr["comparison"]["dice"]
+                    s["hd95"] = lr["comparison"]["hd95_mm"]
+                    s["dice_fail"] = lr["label"] in failed_dice
+        self.inspector.set_labels(sorted(stats), names, stats)
+        self.visible = self.inspector.visible_labels()
+        if res:
+            c = res["counts"]
+            secs = self._job_t0.get(f"{d.ref.id}:dur")
+            meta = (f"{c['error']} error{'s' * (c['error'] != 1)} · "
+                    f"{c['warning']} warning{'s' * (c['warning'] != 1)} · local"
+                    + (f" · {secs:.1f} s" if secs else ""))
+            self.inspector.set_verdict(res["verdict"], res["verdict"].capitalize(), meta)
+            self.inspector.set_findings(res["findings"])
+        else:
+            running = self.jobs.busy and d.ref.id in self._job_t0
+            self.inspector.set_verdict("none", "Verifying…" if running else "Not verified",
+                                       "Running locally." if running
+                                       else "Press V to verify this case.")
+            self.inspector.set_findings([])
+        self.finding_cursor = -1
+
+    def _jump_to_finding(self, f: dict):
+        loc = f.get("location_mm")
+        if loc:
+            self.set_position(tuple(loc))
+        elif f.get("label") is not None:
+            self._jump_to_label(f["label"])
+
+    def _jump_to_label(self, label: int):
+        if self.current is None:
+            return
+        c = self.current.data.label_centroid_mm(label)
+        if c:
+            self.set_position(c)
+
+    def step_finding(self, delta: int):
+        n = self.inspector.finding_count
+        if n:
+            self.finding_cursor = (self.finding_cursor + delta) % n
+            self.inspector.select_finding(self.finding_cursor)
+
+    # ============================================================== verification
+    def _job_for(self, ref: D.CaseRef) -> Job:
+        return Job(case_id=ref.id, prediction=str(ref.prediction),
+                   image=str(ref.image) if ref.image else None,
+                   reference=str(ref.reference) if ref.reference else None,
+                   profile=str(self.profile_path) if self.profile_path else None)
+
+    def verify_current(self):
+        if self.cases:
+            self._submit([self.cases[self.index]])
+
+    def verify_all(self):
+        self._submit(self.cases)
+
+    def _submit(self, refs: list[D.CaseRef]):
+        for ref in refs:
+            row = self.cases.index(ref)
+            self.queue.set_state(row, "queued")
+            self._job_t0[ref.id] = time.perf_counter()
+            self.results.pop(ref.id, None)
+        self.jobs.submit([self._job_for(r) for r in refs])
+        self.btn_cancel.setEnabled(True)
+        self.progress.setVisible(True)
+        self._refresh_inspector()
+
+    def _row(self, case_id: str) -> int:
+        return next(r for r, c in enumerate(self.cases) if c.id == case_id)
+
+    def _job_started(self, case_id: str):
+        self._job_t0[case_id] = time.perf_counter()
+        self.queue.set_state(self._row(case_id), "running")
+        n = self.jobs.queued
+        self.st_worker.setText(f"Verifying {case_id}" + (f" (+{n - 1} queued)"
+                                                                 if n > 1 else ""))
+
+    def _job_finished(self, case_id: str, result: dict):
+        t0 = self._job_t0.pop(case_id, None)
+        if t0:
+            self._job_t0[f"{case_id}:dur"] = time.perf_counter() - t0
+        self.results[case_id] = result
+        dices = [lr["comparison"]["dice"] for lr in result["labels"] if lr.get("comparison")]
+        self.queue.set_state(self._row(case_id), result["verdict"],
+                             min(dices) if dices else None)
+        if self.current is not None and self.current.data.ref.id == case_id:
+            self._refresh_inspector()
+
+    def _job_failed(self, case_id: str, msg: str):
+        self._job_t0.pop(case_id, None)
+        self.queue.set_state(self._row(case_id), "error")
+        if self.current is not None and self.current.data.ref.id == case_id:
+            self.inspector.set_verdict("none", "Verification failed", msg)
+
+    def _jobs_cancelled(self, ids: list[str]):
+        for cid in ids:
+            self._job_t0.pop(cid, None)
+            self.queue.set_state(self._row(cid), "none")
+        self.statusBar().showMessage(f"Cancelled {len(ids)} job(s).", 4000)
+        self._refresh_inspector()
+
+    def _jobs_idle(self):
+        self.btn_cancel.setEnabled(False)
+        self.progress.setVisible(False)
+        self.st_worker.setText("Idle")
+
+    # ============================================================== theme, help, lifecycle
+    def toggle_theme(self):
+        self.t = theme.DAYLIGHT if self.t is theme.GRAPHITE else theme.GRAPHITE
+        theme.apply(QApplication.instance(), self.t)
+        for r in self.rulers.values():
+            r.set_tokens(self.t)
+        self.queue.set_tokens(self.t)
+        self.inspector.set_tokens(self.t)
+        self._refresh_icons()
+        self._refresh_inspector()
+
+    def show_shortcuts(self):
+        QMessageBox.information(self, "Keyboard shortcuts", (
+            "J / K, PgDn / PgUp    next / previous case\n"
+            "↑ / ↓ (Shift: ×5)      slice in the active view\n"
+            "N / Shift+N            next / previous finding\n"
+            "V / Shift+V            verify case / all cases\n"
+            "Esc                    cancel jobs\n"
+            "1 2 3                  agreement / outlines / labels overlay\n"
+            "O, [ ]                 overlay on/off, opacity\n"
+            "C, R, W                crosshair, reset views, reset window/level\n"
+            "T                      light / dark theme\n\n"
+            "Mouse: left = crosshair, right drag = window/level,\n"
+            "wheel = slice, Ctrl+wheel = zoom, middle drag = pan,\n"
+            "double-click = reset view. Click the strip beside a view to jump."))
+
+    def show_about(self):
+        QMessageBox.about(self, "About mivt", (
+            f"mivt {__version__}\nSegmentation verification workstation.\n\n"
+            "Research and engineering QA only. Not for diagnostic use."))
+
+    def closeEvent(self, ev):
+        self.jobs.shutdown()
+        for v in (*self.slice_views.values(), self.surface):
+            v.finalize()
+        super().closeEvent(ev)

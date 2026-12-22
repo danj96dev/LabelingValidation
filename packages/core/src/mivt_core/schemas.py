@@ -28,6 +28,8 @@ class Finding(_Model):
     label: int | None = None
     value: float | str | None = None
     limit: float | str | None = None
+    location_mm: list[float] | None = Field(
+        None, description="physical point (LPS mm) to inspect, when the check can localise it")
 
 
 class FileRef(_Model):
@@ -56,6 +58,8 @@ class ComparisonMetrics(_Model):
     assd_mm: float | None
     nsd: float = Field(description="normalized surface Dice at profile tolerance")
     nsd_tolerance_mm: float
+    hd_location_mm: list[float] | None = Field(
+        None, description="physical point (LPS mm) of the boundary voxel realising HD")
 
 
 class LabelResult(_Model):

@@ -1,4 +1,11 @@
-"""VTK viewports embedded in Qt."""
+"""VTK viewports embedded in Qt: three orthogonal slice views and a 3D surface view.
+
+Interaction is handled here in Qt terms (VTK's own interactor styles and key bindings are
+bypassed, so stray keys like 'q' or 'e' can never close a render window):
+  left click/drag   move the crosshair          right drag   window/level
+  wheel             step slice                  Ctrl+wheel   zoom
+  middle drag       pan
+"""
 
 from __future__ import annotations
 
@@ -7,112 +14,495 @@ import vtkmodules.qt
 vtkmodules.qt.PyQtImpl = "PySide6"
 
 # ruff: noqa: E402  (PyQtImpl must be set before the Qt interactor import)
-import vtkmodules.vtkInteractionStyle  # noqa: F401  registers interactor styles
-import vtkmodules.vtkRenderingOpenGL2  # noqa: F401  registers the OpenGL backend
+import numpy as np
+import vtkmodules.vtkRenderingFreeType  # noqa: F401  text rendering
+import vtkmodules.vtkRenderingOpenGL2  # noqa: F401  OpenGL backend
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
-from vtkmodules.vtkCommonCore import vtkLookupTable
-from vtkmodules.vtkCommonDataModel import vtkImageData
+from vtkmodules.util.numpy_support import numpy_to_vtk
+from vtkmodules.vtkCommonCore import VTK_FONT_FILE, vtkLookupTable
+from vtkmodules.vtkCommonDataModel import vtkImageData, vtkPolyData
 from vtkmodules.vtkFiltersCore import vtkPolyDataNormals, vtkWindowedSincPolyDataFilter
 from vtkmodules.vtkFiltersGeneral import vtkDiscreteFlyingEdges3D
-from vtkmodules.vtkInteractionStyle import vtkInteractorStyleImage
+from vtkmodules.vtkFiltersSources import vtkLineSource, vtkSphereSource
 from vtkmodules.vtkRenderingCore import (
     vtkActor,
     vtkImageProperty,
     vtkImageSlice,
     vtkPolyDataMapper,
     vtkRenderer,
+    vtkTextActor,
 )
-from vtkmodules.vtkRenderingImage import vtkImageResliceMapper
+from vtkmodules.vtkRenderingImage import vtkImageResliceMapper, vtkImageStack
+
+from mivt_desktop import data as D
+from mivt_desktop import theme
+
+AXIS_NAMES = {0: "Sagittal", 1: "Coronal", 2: "Axial"}
+# Radiological convention in LPS space: direction of projection and view-up per axis.
+_CAMERA = {2: ((0, 0, 1), (0, -1, 0)), 1: ((0, 1, 0), (0, 0, 1)), 0: ((-1, 0, 0), (0, 0, 1))}
+# Edge letters: left, right, top, bottom.
+_LETTERS = {2: "RLAP", 1: "RLSI", 0: "APSI"}
 
 
-class SliceView(QVTKRenderWindowInteractor):
-    """Axial slice of an intensity image with a label overlay."""
+def _rgb(hex_color: str) -> tuple[float, float, float]:
+    c = QColor(hex_color)
+    return c.redF(), c.greenF(), c.blueF()
+
+
+_MONO_CANDIDATES = (
+    "C:/Windows/Fonts/CascadiaMono.ttf", "C:/Windows/Fonts/consola.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
+)
+
+
+def _mono_font_file() -> str | None:
+    from pathlib import Path
+    return next((c for c in _MONO_CANDIDATES if Path(c).is_file()), None)
+
+
+_MONO_FILE = _mono_font_file()
+
+
+def style_text(t: vtkTextActor, size: int = 12, color: str = "#8B949E") -> None:
+    """Muted mono text for in-view readouts (falls back to VTK's Courier)."""
+    p = t.GetTextProperty()
+    p.SetFontSize(size)
+    p.SetColor(*_rgb(color))
+    if _MONO_FILE:
+        p.SetFontFamily(VTK_FONT_FILE)
+        p.SetFontFile(_MONO_FILE)
+    else:
+        p.SetFontFamilyToCourier()
+
+
+def to_vtk(arr_zyx: np.ndarray, spacing, origin) -> vtkImageData:
+    img = vtkImageData()
+    z, y, x = arr_zyx.shape
+    img.SetDimensions(x, y, z)
+    img.SetSpacing(spacing)
+    img.SetOrigin(origin)
+    img.GetPointData().SetScalars(numpy_to_vtk(np.ascontiguousarray(arr_zyx).ravel(), deep=True))
+    return img
+
+
+def overlay_lut(mode: str, opacity: float, visible: set[int] | None) -> vtkLookupTable:
+    lut = vtkLookupTable()
+    lut.SetNumberOfTableValues(256)
+    lut.SetTableRange(0, 255)
+    for i in range(256):
+        lut.SetTableValue(i, 0, 0, 0, 0)
+    fill = 1.0 if mode == "outlines" else opacity
+    for lab in range(1, 200):
+        if visible is None or lab in visible:
+            lut.SetTableValue(lab, *_rgb(theme.label_color(lab)), fill)
+    lut.SetTableValue(D.CODE_MISSED_STRIPE, *_rgb(theme.MISSED), min(1.0, opacity + 0.4))
+    lut.SetTableValue(D.CODE_MISSED, *_rgb(theme.MISSED), opacity * 0.35)
+    lut.SetTableValue(D.CODE_EXTRA_STRIPE, *_rgb(theme.EXTRA), min(1.0, opacity + 0.4))
+    lut.SetTableValue(D.CODE_EXTRA, *_rgb(theme.EXTRA), opacity * 0.5)
+    lut.SetTableValue(D.CODE_REF_OUTLINE, *_rgb(theme.REF_OUTLINE), 0.9)
+    lut.Build()
+    return lut
+
+
+class _View(QVTKRenderWindowInteractor):
+    activated = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.renderer = vtkRenderer()
-        self.renderer.SetBackground(0.05, 0.05, 0.07)
+        self.renderer.SetBackground(*_rgb("#06080B"))
         self.GetRenderWindow().AddRenderer(self.renderer)
-        self.GetRenderWindow().GetInteractor().SetInteractorStyle(vtkInteractorStyleImage())
-        self._mappers: list[vtkImageResliceMapper] = []
-        self._center = (0.0, 0.0, 0.0)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._last = None
+        self._button = None
 
-    def set_data(self, image: vtkImageData, mask: vtkImageData, window=400.0, level=40.0):
-        self.renderer.RemoveAllViewProps()
-        self._mappers.clear()
-        img_prop = vtkImageProperty()
-        img_prop.SetColorWindow(window)
-        img_prop.SetColorLevel(level)
-        img_prop.SetInterpolationTypeToLinear()
-        self.renderer.AddViewProp(self._slice(image, img_prop))
+    # Keys go to the main window's shortcuts, never to VTK.
+    def keyPressEvent(self, ev):
+        ev.ignore()
 
-        lut = vtkLookupTable()
-        lut.SetNumberOfTableValues(2)
-        lut.SetTableRange(0, 1)
-        lut.SetTableValue(0, 0, 0, 0, 0)
-        lut.SetTableValue(1, 1.0, 0.3, 0.2, 0.45)
-        lut.Build()
-        mask_prop = vtkImageProperty()
-        mask_prop.SetLookupTable(lut)
-        mask_prop.UseLookupTableScalarRangeOn()
-        mask_prop.SetInterpolationTypeToNearest()
-        self.renderer.AddViewProp(self._slice(mask, mask_prop))
+    def keyReleaseEvent(self, ev):
+        ev.ignore()
 
-        self._center = image.GetCenter()
-        self.set_slice_fraction(0.5, image)
+    def render(self):
+        self.GetRenderWindow().Render()
+
+    def finalize(self):
+        self.Finalize()
+
+    def _dpr(self) -> float:
+        return self.devicePixelRatioF()
+
+
+class SliceView(_View):
+    picked = Signal(tuple)              # LPS mm
+    hovered = Signal(tuple)             # LPS mm
+    sliceStep = Signal(int, int)        # axis, delta
+    windowLevelDrag = Signal(float, float)
+
+    def __init__(self, axis: int, parent=None):
+        super().__init__(parent)
+        self.axis = axis
+        self.data: D.CaseData | None = None
+        self._stack = vtkImageStack()
+        self._img_slice = vtkImageSlice()
+        self._ovl_slice = vtkImageSlice()
+        self._img_mapper = vtkImageResliceMapper()
+        self._ovl_mapper = vtkImageResliceMapper()
+        for m, s in ((self._img_mapper, self._img_slice), (self._ovl_mapper, self._ovl_slice)):
+            m.SliceFacesCameraOn()
+            m.SliceAtFocalPointOn()
+            s.SetMapper(m)
+        self._img_prop = vtkImageProperty()
+        self._img_prop.SetInterpolationTypeToLinear()
+        self._img_slice.SetProperty(self._img_prop)
+        self._ovl_prop = vtkImageProperty()
+        self._ovl_prop.SetInterpolationTypeToNearest()
+        self._ovl_prop.UseLookupTableScalarRangeOn()
+        self._ovl_slice.SetProperty(self._ovl_prop)
+        self._stack.AddImage(self._img_slice)
+        self._stack.AddImage(self._ovl_slice)
+        self._lines = [vtkLineSource() for _ in range(4)]  # two per axis, gapped at the point
+        self._line_actors = []
+        for src in self._lines:
+            mapper = vtkPolyDataMapper()
+            mapper.SetInputConnection(src.GetOutputPort())
+            act = vtkActor()
+            act.SetMapper(mapper)
+            act.GetProperty().SetColor(*_rgb("#79C0FF"))
+            act.GetProperty().SetOpacity(1.0)  # translucent lines blend unevenly with the slice
+            act.GetProperty().LightingOff()  # flat colour, whatever the camera
+            act.GetProperty().SetLineWidth(1.0)
+            self._line_actors.append(act)
+        self._texts = {k: self._text() for k in ("title", "index", "L", "R", "T", "B", "badge")}
+        self._texts["title"].SetInput(AXIS_NAMES[axis])
+        self._position = (0.0, 0.0, 0.0)
+        self._has_data = False
+
+    def _text(self) -> vtkTextActor:
+        t = vtkTextActor()
+        style_text(t)
+        self.renderer.AddViewProp(t)
+        return t
+
+    # --- data ---------------------------------------------------------------------------------
+    def set_case(self, d: D.CaseData, image_vtk: vtkImageData, overlay_vtk: vtkImageData,
+                 keep_camera: bool):
+        self.data = d
+        self._img_mapper.SetInputData(image_vtk)
+        self._ovl_mapper.SetInputData(overlay_vtk)
+        if not self._has_data:
+            self.renderer.AddViewProp(self._stack)
+            for a in self._line_actors:
+                self.renderer.AddActor(a)
+            self._has_data = True
         cam = self.renderer.GetActiveCamera()
         cam.ParallelProjectionOn()
-        self.renderer.ResetCamera()
+        if not keep_camera:
+            self.reset_camera()
+        self._texts["badge"].SetInput("oblique: shown on nearest axes" if d.oblique else "")
+        self._place_texts()
 
-    def _slice(self, data: vtkImageData, prop: vtkImageProperty) -> vtkImageSlice:
-        mapper = vtkImageResliceMapper()
-        mapper.SetInputData(data)
-        mapper.SliceFacesCameraOff()
-        mapper.SliceAtFocalPointOff()
-        mapper.GetSlicePlane().SetNormal(0, 0, 1)
-        self._mappers.append(mapper)
-        actor = vtkImageSlice()
-        actor.SetMapper(mapper)
-        actor.SetProperty(prop)
-        return actor
+    def set_overlay(self, overlay_vtk: vtkImageData, lut: vtkLookupTable, visible: bool):
+        self._ovl_mapper.SetInputData(overlay_vtk)
+        self._ovl_prop.SetLookupTable(lut)
+        self._ovl_slice.SetVisibility(visible)
 
-    def set_slice_fraction(self, frac: float, image: vtkImageData):
-        zmin, zmax = image.GetBounds()[4:6]
-        z = zmin + frac * (zmax - zmin)
-        for m in self._mappers:
-            m.GetSlicePlane().SetOrigin(self._center[0], self._center[1], z)
-        self.GetRenderWindow().Render()
+    def set_window_level(self, window: float, level: float):
+        self._img_prop.SetColorWindow(window)
+        self._img_prop.SetColorLevel(level)
+
+    def reset_camera(self):
+        if self.data is None:
+            return
+        d, up = _CAMERA[self.axis]
+        c = self.data.center_mm()
+        cam = self.renderer.GetActiveCamera()
+        cam.SetFocalPoint(*c)
+        cam.SetPosition(*(ci - di * 1000 for ci, di in zip(c, d, strict=True)))
+        cam.SetViewUp(*up)
+        ext = [n * s for n, s in zip(self.data.shape_xyz, self.data.spacing, strict=True)]
+        in_plane = [e for i, e in enumerate(ext) if i != self.axis]
+        h, w = max(self.height(), 1), max(self.width(), 1)
+        vert = ext[2] if self.axis != 2 else ext[1]
+        horiz = in_plane[0]
+        cam.SetParallelScale(max(vert / 2, horiz / 2 * h / w) * 1.04)
+        self.renderer.ResetCameraClippingRange()
+        self.set_position(self._position if self._position != (0, 0, 0) else c)
+
+    # --- position -----------------------------------------------------------------------------
+    def set_position(self, p_mm):
+        self._position = tuple(p_mm)
+        if self.data is None:
+            return
+        d, _ = _CAMERA[self.axis]
+        cam = self.renderer.GetActiveCamera()
+        f = list(cam.GetFocalPoint())
+        f[self.axis] = p_mm[self.axis]
+        cam.SetFocalPoint(*f)
+        cam.SetPosition(*(fi - di * 1000 for fi, di in zip(f, d, strict=True)))
+        self.renderer.ResetCameraClippingRange()
+        # Crosshair: two lines through p in the slice plane, nudged toward the camera.
+        lo = self.data.origin
+        hi = [o + (n - 1) * s for o, n, s in
+              zip(self.data.origin, self.data.shape_xyz, self.data.spacing, strict=True)]
+        others = [a for a in (0, 1, 2) if a != self.axis]
+        nudge = [-di * 0.5 for di in d]
+        gap = 8 * cam.GetParallelScale() * 2 / max(self.height(), 1)  # 8 px either side
+        segs = []
+        for a in others:
+            segs += [(a, lo[a], p_mm[a] - gap), (a, p_mm[a] + gap, hi[a])]
+        for src, (a, x0, x1) in zip(self._lines, segs, strict=True):
+            p1, p2 = list(p_mm), list(p_mm)
+            p1[a], p2[a] = x0, max(x0, x1)  # degenerate when the point sits at an edge
+            src.SetPoint1(*(v + n for v, n in zip(p1, nudge, strict=True)))
+            src.SetPoint2(*(v + n for v, n in zip(p2, nudge, strict=True)))
+        idx = self.data.to_index(p_mm)[self.axis]
+        n = self.data.shape_xyz[self.axis]
+        name = "xyz"[self.axis]
+        self._texts["index"].SetInput(
+            f"{name} {idx + 1} / {n}  ·  {self.data.spacing[self.axis]:.2f} mm")
+
+    def set_crosshair_visible(self, on: bool):
+        for a in self._line_actors:
+            a.SetVisibility(on)
+
+    def _place_texts(self):
+        w, h = self.width() * self._dpr(), self.height() * self._dpr()
+        pad = 10 * self._dpr()
+        t = self._texts
+        t["title"].SetDisplayPosition(int(pad), int(h - pad - 14 * self._dpr()))
+        t["index"].GetTextProperty().SetJustificationToRight()
+        t["index"].SetDisplayPosition(int(w - pad), int(h - pad - 14 * self._dpr()))
+        t["badge"].GetTextProperty().SetColor(*_rgb("#E3B341"))
+        t["badge"].SetDisplayPosition(int(pad), int(pad))
+        letters = _LETTERS[self.axis]
+        for key, ch, pos in (("L", letters[0], (pad, h / 2)), ("R", letters[1], (w - pad, h / 2)),
+                             ("T", letters[2], (w / 2, h - pad - 14 * self._dpr())),
+                             ("B", letters[3], (w / 2, pad + 14 * self._dpr()))):
+            t[key].SetInput(ch)
+            prop = t[key].GetTextProperty()
+            if key in "TB":
+                prop.SetJustificationToCentered()
+            elif key == "R":
+                prop.SetJustificationToRight()
+            else:
+                prop.SetJustificationToLeft()
+            t[key].SetDisplayPosition(int(pos[0]), int(pos[1]))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._place_texts()
+
+    # --- picking & interaction ----------------------------------------------------------------
+    def _world(self, qx: float, qy: float):
+        dpr = self._dpr()
+        self.renderer.SetDisplayPoint(qx * dpr, (self.height() - qy) * dpr, 0)
+        self.renderer.DisplayToWorld()
+        x, y, z, w = self.renderer.GetWorldPoint()
+        p = [x / w, y / w, z / w]
+        p[self.axis] = self._position[self.axis]
+        return tuple(p)
+
+    def mousePressEvent(self, ev):
+        self.activated.emit(self)
+        self.setFocus()
+        self._button = ev.button()
+        self._last = ev.position()
+        if ev.button() == Qt.MouseButton.LeftButton and self.data is not None:
+            self.picked.emit(self._world(ev.position().x(), ev.position().y()))
+
+    def mouseMoveEvent(self, ev):
+        pos = ev.position()
+        if self.data is not None:
+            self.hovered.emit(self._world(pos.x(), pos.y()))
+        if self._button is None or self._last is None:
+            return
+        dx, dy = pos.x() - self._last.x(), pos.y() - self._last.y()
+        self._last = pos
+        if self._button == Qt.MouseButton.LeftButton and self.data is not None:
+            self.picked.emit(self._world(pos.x(), pos.y()))
+        elif self._button == Qt.MouseButton.RightButton:
+            self.windowLevelDrag.emit(dx, dy)
+        elif self._button == Qt.MouseButton.MiddleButton:
+            cam = self.renderer.GetActiveCamera()
+            scale = cam.GetParallelScale() * 2 / max(self.height(), 1)
+            d, up = _CAMERA[self.axis]
+            right = np.cross(d, up)
+            shift = -dx * scale * right + dy * scale * np.array(up)
+            cam.SetFocalPoint(*(np.array(cam.GetFocalPoint()) + shift))
+            cam.SetPosition(*(np.array(cam.GetPosition()) + shift))
+            self.render()
+
+    def mouseReleaseEvent(self, ev):
+        self._button = None
+
+    def mouseDoubleClickEvent(self, ev):
+        self.reset_camera()
+        self.render()
+
+    def wheelEvent(self, ev):
+        delta = ev.angleDelta().y()
+        if not delta:
+            return
+        if ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            cam = self.renderer.GetActiveCamera()
+            cam.SetParallelScale(cam.GetParallelScale() * (0.9 if delta > 0 else 1 / 0.9))
+            self.set_position(self._position)  # keep the crosshair gap constant on screen
+            self.render()
+        else:
+            self.sliceStep.emit(self.axis, 1 if delta > 0 else -1)
+
+    def enterEvent(self, ev):
+        super().enterEvent(ev)
 
 
-class SurfaceView(QVTKRenderWindowInteractor):
-    """3D surface extracted from a label mask."""
+class SurfaceView(_View):
+    """Prediction surfaces per label, anterior view. Visibility follows the label table."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.renderer = vtkRenderer()
-        self.renderer.SetBackground(0.08, 0.08, 0.1)
-        self.GetRenderWindow().AddRenderer(self.renderer)
+        self.renderer.SetBackground(*_rgb("#06080B"))
+        self._actors: dict[int, vtkActor] = {}
+        self._title = vtkTextActor()
+        self._title.SetInput("3D")
+        style_text(self._title)
+        self.renderer.AddViewProp(self._title)
+        self._button = None
+        # 3D cursor at the crosshair point: a dot and three axis ticks on an overlay layer that
+        # shares the camera, so surfaces never hide it.
+        rw = self.GetRenderWindow()
+        rw.SetNumberOfLayers(2)
+        self._top = vtkRenderer()
+        self._top.SetLayer(1)
+        self._top.InteractiveOff()
+        self._top.SetActiveCamera(self.renderer.GetActiveCamera())
+        rw.AddRenderer(self._top)
+        self._cursor_src = vtkSphereSource()
+        self._cursor_src.SetRadius(1.2)
+        self._ticks = [vtkLineSource() for _ in range(3)]
+        self._cursor_actors = []
+        for src, width in ((self._cursor_src, 1.0), *((t, 2.0) for t in self._ticks)):
+            m = vtkPolyDataMapper()
+            m.SetInputConnection(src.GetOutputPort())
+            a = vtkActor()
+            a.SetMapper(m)
+            a.GetProperty().SetColor(*_rgb("#79C0FF"))
+            a.GetProperty().LightingOff()
+            a.GetProperty().SetLineWidth(width)
+            a.SetVisibility(False)
+            self._top.AddActor(a)
+            self._cursor_actors.append(a)
 
-    def set_mask(self, mask: vtkImageData, label: int = 1):
-        surf = vtkDiscreteFlyingEdges3D()
-        surf.SetInputData(mask)
-        surf.SetValue(0, label)
-        smooth = vtkWindowedSincPolyDataFilter()
-        smooth.SetInputConnection(surf.GetOutputPort())
-        smooth.SetNumberOfIterations(30)
-        smooth.SetPassBand(0.005)
-        smooth.NonManifoldSmoothingOn()
-        smooth.NormalizeCoordinatesOn()
-        normals = vtkPolyDataNormals()
-        normals.SetInputConnection(smooth.GetOutputPort())
-        normals.SetFeatureAngle(80)
-        mapper = vtkPolyDataMapper()
-        mapper.SetInputConnection(normals.GetOutputPort())
-        mapper.ScalarVisibilityOff()
-        actor = vtkActor()
-        actor.SetMapper(mapper)
-        actor.GetProperty().SetColor(1.0, 0.45, 0.35)
-        self.renderer.RemoveAllViewProps()
-        self.renderer.AddActor(actor)
+    def set_position(self, p_mm):
+        """Move the 3D cursor. The camera keeps its framing so the whole case stays in view."""
+        self._cursor_src.SetCenter(*p_mm)
+        arm = 6.0
+        for axis, src in enumerate(self._ticks):
+            a, b = list(p_mm), list(p_mm)
+            a[axis] -= arm
+            b[axis] += arm
+            src.SetPoint1(*a)
+            src.SetPoint2(*b)
+        for a in self._cursor_actors:
+            a.SetVisibility(True)
+        self.renderer.ResetCameraClippingRange()
+
+    def set_surfaces(self, polys: dict[int, vtkPolyData], keep_camera: bool):
+        for a in self._actors.values():
+            self.renderer.RemoveActor(a)
+        self._actors.clear()
+        for lab, poly in polys.items():
+            m = vtkPolyDataMapper()
+            m.SetInputData(poly)
+            m.ScalarVisibilityOff()
+            a = vtkActor()
+            a.SetMapper(m)
+            a.GetProperty().SetColor(*_rgb(theme.label_color(lab)))
+            a.GetProperty().SetSpecular(0.05)
+            a.GetProperty().SetDiffuse(0.85)
+            self.renderer.AddActor(a)
+            self._actors[lab] = a
+        if not keep_camera:
+            self.reset_camera()
+
+    def set_visible_labels(self, visible: set[int]):
+        for lab, a in self._actors.items():
+            a.SetVisibility(lab in visible)
+
+    def reset_camera(self):
+        cam = self.renderer.GetActiveCamera()
+        cam.SetFocalPoint(0, 0, 0)
+        cam.SetPosition(0, -1, 0)   # anterior (-y in LPS) looking posterior
+        cam.SetViewUp(0, 0, 1)
         self.renderer.ResetCamera()
-        self.GetRenderWindow().Render()
+        cam.Zoom(1.2)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        dpr = self._dpr()
+        self._title.SetDisplayPosition(int(10 * dpr), int(self.height() * dpr - 24 * dpr))
+
+    def mousePressEvent(self, ev):
+        self.activated.emit(self)
+        self._button = ev.button()
+        self._last = ev.position()
+
+    def mouseMoveEvent(self, ev):
+        if self._button is None:
+            return
+        pos = ev.position()
+        dx, dy = pos.x() - self._last.x(), pos.y() - self._last.y()
+        self._last = pos
+        cam = self.renderer.GetActiveCamera()
+        if self._button == Qt.MouseButton.LeftButton:
+            cam.Azimuth(-dx * 0.4)
+            cam.Elevation(dy * 0.4)
+            cam.OrthogonalizeViewUp()
+        elif self._button == Qt.MouseButton.RightButton:
+            cam.Zoom(1.0 - dy * 0.005)
+        self.renderer.ResetCameraClippingRange()
+        self.render()
+
+    def mouseReleaseEvent(self, ev):
+        self._button = None
+
+    def mouseDoubleClickEvent(self, ev):
+        self.reset_camera()
+        self.render()
+
+    def wheelEvent(self, ev):
+        delta = ev.angleDelta().y()
+        self.renderer.GetActiveCamera().Zoom(1.1 if delta > 0 else 1 / 1.1)
+        self.renderer.ResetCameraClippingRange()
+        self.render()
+
+
+def build_surfaces(d: D.CaseData) -> dict[int, vtkPolyData]:
+    """Smoothed prediction surfaces per label. Safe to call off the UI thread (no rendering)."""
+    vol = to_vtk(d.prediction.astype(np.uint16), d.spacing, d.origin)
+    out = {}
+    for lab in d.labels:
+        if not (d.prediction == lab).any():
+            continue
+        fe = vtkDiscreteFlyingEdges3D()
+        fe.SetInputData(vol)
+        fe.SetValue(0, lab)
+        sm = vtkWindowedSincPolyDataFilter()
+        sm.SetInputConnection(fe.GetOutputPort())
+        sm.SetNumberOfIterations(30)
+        sm.SetPassBand(0.02)
+        sm.NonManifoldSmoothingOn()
+        sm.NormalizeCoordinatesOn()
+        nm = vtkPolyDataNormals()
+        nm.SetInputConnection(sm.GetOutputPort())
+        nm.SetFeatureAngle(80)
+        nm.Update()
+        poly = vtkPolyData()
+        poly.DeepCopy(nm.GetOutput())
+        out[lab] = poly
+    return out

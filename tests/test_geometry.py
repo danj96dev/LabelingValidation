@@ -16,7 +16,8 @@ def _checks(result):
 
 def _metrics(result, label=1):
     c = next(lr for lr in result.labels if lr.label == label).comparison
-    return c.model_dump()
+    # HD location is one of possibly many tied worst voxels; tie-breaking follows storage order.
+    return c.model_dump(exclude={"hd_location_mm"})
 
 
 def test_geo_orientation_invariance(tmp_path, cube):

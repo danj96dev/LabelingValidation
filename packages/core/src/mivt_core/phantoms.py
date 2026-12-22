@@ -29,10 +29,16 @@ def sphere_mask(
 
 
 def intensity_from_mask(mask: sitk.Image, seed: int = 0) -> sitk.Image:
-    """CT-like intensity image: background -1000 HU, object 40 HU, Gaussian noise."""
+    """CT-like intensity image: air -1000 HU, an elliptical body at 0 HU with a mild
+    gradient, labelled objects brighter (60 HU + 50 per label value), Gaussian noise."""
     rng = np.random.default_rng(seed)
     arr = sitk.GetArrayFromImage(mask).astype(np.float32)
-    img_arr = np.where(arr > 0, 40.0, -1000.0) + rng.normal(0, 20, arr.shape)
+    nz, ny, nx = arr.shape
+    _, yy, xx = np.meshgrid(np.arange(nz), np.arange(ny), np.arange(nx), indexing="ij")
+    body = ((xx - nx / 2) / (0.47 * nx)) ** 2 + ((yy - ny / 2) / (0.42 * ny)) ** 2 <= 1.0
+    tissue = -20.0 + 30.0 * (yy / max(ny - 1, 1))
+    img_arr = np.where(body, tissue, -1000.0)
+    img_arr = np.where(arr > 0, 10.0 + 50.0 * arr, img_arr) + rng.normal(0, 12, arr.shape)
     img = sitk.GetImageFromArray(img_arr.astype(np.int16))
     img.CopyInformation(mask)
     return img
@@ -50,7 +56,7 @@ hd95_max_mm = 3.0
 
 [labels.1]
 name = "sphere"
-volume_ml = [25.0, 45.0]
+volume_ml = [10.0, 60.0]
 max_components = 1
 
 [labels.2]
@@ -101,6 +107,47 @@ def demo_case(out_dir) -> dict:
     sitk.WriteImage(pred, str(paths["prediction"]))
     paths["profile"].write_text(DEMO_PROFILE)
     return paths
+
+
+def demo_dataset(out_dir, n_cases: int = 8, seed: int = 0) -> list:
+    """Write a folder-per-case synthetic dataset plus a shared profile.toml. Returns case dirs.
+
+    Cases vary sphere size and position, and the prediction carries a random mix of
+    known defects: a sphere shift, a detached box fragment, a missing box, or none.
+    """
+    from pathlib import Path
+
+    rng = np.random.default_rng(seed)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "profile.toml").write_text(DEMO_PROFILE)
+    size, spacing = (120, 120, 60), (0.8, 0.8, 1.5)
+    dirs = []
+    for i in range(n_cases):
+        r = float(rng.uniform(16.0, 22.0))
+        c = (float(rng.uniform(42, 52)), float(rng.uniform(42, 54)), float(rng.uniform(40, 50)))
+        defect = ["none", "shift", "fragment", "missing", "shift"][i % 5]
+        shift = float(rng.uniform(1.5, 4.0)) if defect == "shift" else 0.0
+
+        def labels(pred: bool, r=r, c=c, defect=defect, shift=shift) -> sitk.Image:
+            dx = shift if pred else 0.0
+            arr = sitk.GetArrayFromImage(sphere_mask(size, spacing, (c[0] + dx, c[1], c[2]), r))
+            if not (pred and defect == "missing"):
+                arr[18:38, 22:40, 92:116] = 2
+            if pred and defect == "fragment":
+                arr[48:51, 96:101, 98:103] = 2
+            img = sitk.GetImageFromArray(arr.astype(np.uint8))
+            img.SetSpacing(spacing)
+            return img
+
+        case = out / f"case_{i + 1:03d}"
+        case.mkdir(exist_ok=True)
+        ref = labels(False)
+        sitk.WriteImage(intensity_from_mask(ref, seed=i), str(case / "image.nii.gz"))
+        sitk.WriteImage(ref, str(case / "reference.nii.gz"))
+        sitk.WriteImage(labels(True), str(case / "prediction.nii.gz"))
+        dirs.append(case)
+    return dirs
 
 
 def analytic_dice_offset_spheres(radius: float, offset: float) -> float:

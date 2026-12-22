@@ -14,10 +14,10 @@ optionally send jobs to a self-hosted or commercial processing server.
 
 | Milestone | Scope | State |
 |---|---|---|
-| M0 | Packaging spike: PySide6 + VTK + Nuitka on Windows and Linux | Windows passed; Linux pending first CI run |
+| M0 | Packaging spike: PySide6 + VTK + Nuitka on Windows and Linux | Windows passed; Linux not yet tested (CI disabled) |
 | M1 | Core verification engine and `mivt verify` CLI | done: [usage](usage/verify.md), [metric spec](reference/metrics.md) |
 | M2 | Job runner, local provider, HTML reports | next |
-| M3 | Desktop vertical slice | |
+| M3 | Desktop vertical slice | in progress: [desktop app](usage/desktop.md) |
 | M4 | Release hardening: CI builds, SBOM, traceability | |
 | M5 | Minimal remote backend (FastAPI) | |
 
@@ -25,5 +25,6 @@ optionally send jobs to a self-hosted or commercial processing server.
 
 - [Getting started](getting-started.md): set up, run, test.
 - [Verify a segmentation](usage/verify.md): the CLI, with a runnable demo.
+- [Review cases in the desktop app](usage/desktop.md): the workstation and its shortcuts.
 - [Architecture overview](architecture/overview.md): the one-page picture.
 - [Build & release](build.md): Nuitka builds and smoke tests.

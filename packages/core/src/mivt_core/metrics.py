@@ -49,12 +49,28 @@ def bbox_index(mask: np.ndarray) -> list[int] | None:
 
 
 def _crop_pair(a: np.ndarray, b: np.ndarray):
-    """Crop to the union bounding box plus a one-voxel margin; exact for all surface metrics."""
+    """Crop to the union bounding box plus a one-voxel margin; exact for all surface metrics.
+
+    Returns the cropped arrays and the (z, y, x) offset of the crop.
+    """
     idx = np.argwhere(a | b)
     lo = np.maximum(idx.min(0) - 1, 0)
     hi = np.minimum(idx.max(0) + 2, a.shape)
     sl = tuple(slice(int(lo_), int(hi_)) for lo_, hi_ in zip(lo, hi, strict=True))
-    return a[sl], b[sl]
+    return a[sl], b[sl], lo
+
+
+def surface_points(a: np.ndarray, b: np.ndarray, spacing_xyz):
+    """Directed distances plus the (z, y, x) index of each boundary voxel they belong to.
+
+    Returns (d_ab, d_ba, idx_a, idx_b). Both masks must be non-empty.
+    """
+    a, b, offset = _crop_pair(a, b)
+    sampling = tuple(float(s) for s in spacing_xyz[::-1])
+    ba, bb = boundary(a), boundary(b)
+    dist_to_b = ndimage.distance_transform_edt(~bb, sampling=sampling)
+    dist_to_a = ndimage.distance_transform_edt(~ba, sampling=sampling)
+    return dist_to_b[ba], dist_to_a[bb], np.argwhere(ba) + offset, np.argwhere(bb) + offset
 
 
 def surface_distances(a: np.ndarray, b: np.ndarray, spacing_xyz) -> tuple[np.ndarray, np.ndarray]:
@@ -62,16 +78,15 @@ def surface_distances(a: np.ndarray, b: np.ndarray, spacing_xyz) -> tuple[np.nda
 
     Both masks must be non-empty.
     """
-    a, b = _crop_pair(a, b)
-    sampling = tuple(float(s) for s in spacing_xyz[::-1])
-    ba, bb = boundary(a), boundary(b)
-    dist_to_b = ndimage.distance_transform_edt(~bb, sampling=sampling)
-    dist_to_a = ndimage.distance_transform_edt(~ba, sampling=sampling)
-    return dist_to_b[ba], dist_to_a[bb]
+    d_ab, d_ba, _, _ = surface_points(a, b, spacing_xyz)
+    return d_ab, d_ba
 
 
 def compare(pred: np.ndarray, ref: np.ndarray, spacing_xyz, nsd_tolerance_mm: float) -> dict:
-    """All comparison metrics for one label. Empty-mask rules follow the spec (MET-EMPTY)."""
+    """All comparison metrics for one label. Empty-mask rules follow the spec (MET-EMPTY).
+
+    `hd_index` is the (z, y, x) index of the boundary voxel realising HD, or None.
+    """
     n_p, n_r = int(pred.sum()), int(ref.sum())
     vml = voxel_volume_ml(spacing_xyz)
     out = {
@@ -81,15 +96,17 @@ def compare(pred: np.ndarray, ref: np.ndarray, spacing_xyz, nsd_tolerance_mm: fl
     }
     if n_p == 0 and n_r == 0:
         return out | {"dice": 1.0, "jaccard": 1.0, "hd_mm": 0.0, "hd95_mm": 0.0,
-                      "assd_mm": 0.0, "nsd": 1.0}
+                      "assd_mm": 0.0, "nsd": 1.0, "hd_index": None}
     if n_p == 0 or n_r == 0:
         return out | {"dice": 0.0, "jaccard": 0.0, "hd_mm": None, "hd95_mm": None,
-                      "assd_mm": None, "nsd": 0.0}
+                      "assd_mm": None, "nsd": 0.0, "hd_index": None}
 
     inter = int(np.logical_and(pred, ref).sum())
-    d_pr, d_rp = surface_distances(pred, ref, spacing_xyz)
+    d_pr, d_rp, i_p, i_r = surface_points(pred, ref, spacing_xyz)
     n_surf = d_pr.size + d_rp.size
+    worst = i_p[int(np.argmax(d_pr))] if d_pr.max() >= d_rp.max() else i_r[int(np.argmax(d_rp))]
     return out | {
+        "hd_index": [int(v) for v in worst],
         "dice": 2.0 * inter / (n_p + n_r),
         "jaccard": inter / (n_p + n_r - inter),
         "hd_mm": float(max(d_pr.max(), d_rp.max())),

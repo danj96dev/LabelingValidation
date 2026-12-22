@@ -49,3 +49,24 @@ def selfcheck_ok(r: dict) -> bool:
         and r["errors"] == ["labels.components:2"]
         and abs(r["dice"] - r["analytic"]) < 0.01
     )
+
+
+def serve_verification(inbox, outbox) -> None:
+    """Worker-process loop: verify cases from `inbox`, post results to `outbox`, forever.
+
+    Messages in: {"id", "prediction", "image", "reference", "profile"} (paths or None).
+    Messages out: {"id", "ok": True, "result": dict} or {"id", "ok": False, "error": str}.
+    """
+    import json
+
+    from mivt_core.profile import load_profile
+    from mivt_core.verify import verify_case
+
+    while True:
+        job = inbox.get()
+        try:
+            r = verify_case(job["prediction"], image=job["image"], reference=job["reference"],
+                            profile=load_profile(job["profile"]))
+            outbox.put({"id": job["id"], "ok": True, "result": json.loads(r.model_dump_json())})
+        except Exception as exc:  # noqa: BLE001 - reported to the UI, never retried
+            outbox.put({"id": job["id"], "ok": False, "error": f"{type(exc).__name__}: {exc}"})

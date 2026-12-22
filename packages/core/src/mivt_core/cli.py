@@ -53,8 +53,12 @@ def _print_summary(result, out_path) -> None:
 
 
 def _cmd_demo(args) -> int:
-    from mivt_core.phantoms import demo_case
+    from mivt_core.phantoms import demo_case, demo_dataset
 
+    if args.cases:
+        dirs = demo_dataset(args.out, n_cases=args.cases)
+        print(f"{len(dirs)} cases in {args.out} (open the folder in the desktop app)")
+        return 0
     paths = demo_case(args.out)
     for k, v in paths.items():
         print(f"{k:<10} {v}")
@@ -88,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
     d = sub.add_parser("demo-data", help="write a synthetic demo case with known defects")
     d.add_argument("out", help="output directory")
+    d.add_argument("--cases", type=int, default=0,
+                   help="write a folder-per-case dataset with N cases instead of one case")
     d.set_defaults(fn=_cmd_demo)
 
     s = sub.add_parser("selfcheck",

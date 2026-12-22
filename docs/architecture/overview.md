@@ -17,7 +17,7 @@ flowchart LR
 
 ## Rules
 
-1. **`mivt_core` never imports Qt or FastAPI.** `lint-imports` enforces this in CI.
+1. **`mivt_core` never imports Qt or FastAPI.** `lint-imports` enforces this.
 2. **Jobs reference files by content hash, never by in-memory arrays.** Local and remote execution use one contract,
    and that is what makes runs reproducible.
 3. **Jobs run in a subprocess** (`spawn`). The UI thread only renders and handles input.

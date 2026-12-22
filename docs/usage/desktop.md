@@ -1,0 +1,83 @@
+# Review cases in the desktop app
+
+The desktop app is a review station for one dataset at a time. It shows the case queue on the left, four views in the
+middle (axial, sagittal, coronal and 3D) and the inspector on the right.
+
+![The workstation after verifying a failing case](../assets/desktop-finding.png)
+
+## Open a dataset
+
+```sh
+uv run mivt demo-data demo-ds --cases 8     # synthetic cases with known defects
+uv run python -m mivt_desktop demo-ds        # or File ▸ Open folder… (Ctrl+O)
+```
+
+The app accepts either one case folder or a folder whose subfolders are cases. Each case contains:
+
+| File | Names accepted | Required |
+|---|---|---|
+| Prediction | `prediction`, `pred`, `seg`, `segmentation`, `label`, `mask` | yes |
+| Reference | `reference`, `ref`, `gt`, `ground_truth`, `groundtruth`, `truth` | no; Dice and distances need it |
+| Image | `image`, `img`, `ct`, `mri`, `volume` | no; the overlay is drawn on the mask alone |
+
+Files must be NIfTI (`.nii` or `.nii.gz`). If a `profile.toml` sits in the dataset folder, it sets the
+label names and thresholds ([profile reference](../reference/profile.md)). Without one, metrics are computed but no thresholds apply.
+
+Volumes are shown in LPS, in radiological convention (patient right on screen left). An oblique volume is shown on its
+nearest axes and its views carry an "oblique" badge. Measurements always use the true geometry.
+
+## Review a case
+
+1. Step through cases with **J / K**. The next and previous cases load in the background, so stepping is instant.
+   Window/level, zoom and crosshair carry over between cases on the same grid.
+2. Press **V** to verify the case, or **Shift+V** to queue every case. Jobs run in a separate local worker
+   process. **Esc** cancels them; nothing is retried automatically.
+3. Read the verdict and the findings in the inspector. Click a finding, or press **N**, to jump the crosshair
+   to where it occurs: the worst boundary point for distance findings, the smallest stray component for
+   connectivity findings. The 3D view marks the same point with a blue cursor.
+
+### Overlay modes
+
+| Mode | Key | Shows |
+|---|---|---|
+| Agreement | 1 | Agreement in label colour; **missed** voxels (in the reference only) red, hatched one way; **extra** voxels (in the prediction only) amber, hatched the other way |
+| Outlines | 2 | The prediction filled, the reference as an outline |
+| Labels | 3 | The prediction only, in label colours |
+
+Without a reference, every mode shows the labels.
+
+### The overview strip
+
+The thin strip beside each slice view represents the whole volume along that view's axis. It marks the slices
+where the segmentation is present (grey band), slices with missed voxels (red, full width) and slices with extra
+voxels (amber, right half). A blue caret shows the current slice. Click or drag on the strip to go to a slice.
+
+## Shortcuts
+
+Press **F1** in the app for this list.
+
+| Keys | Action |
+|---|---|
+| J / K, PgDn / PgUp | next / previous case |
+| ↑ / ↓ (Shift ×5) | slice in the active view |
+| N / Shift+N | next / previous finding |
+| V / Shift+V | verify case / all cases |
+| Esc | cancel jobs |
+| 1 2 3 | agreement / outlines / labels |
+| O, [ ] | overlay on/off, opacity |
+| C, R, W | crosshair, reset views, reset window/level |
+| T | light / dark theme |
+
+| Mouse | Action |
+|---|---|
+| Left click / drag | move the crosshair |
+| Right drag | window / level |
+| Wheel | slice |
+| Ctrl+wheel | zoom |
+| Middle drag | pan |
+| Double-click | reset the view |
+
+## Processing location
+
+The **Local** pill in the top bar means the work runs on this computer and no data leaves it. Remote processing
+(milestone M5) will always be an explicit choice per job. The app never falls back silently from one to the other.

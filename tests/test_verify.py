@@ -39,6 +39,14 @@ def test_ver_demo_finds_exactly_the_planted_defect(demo):
     assert sphere.dice == pytest.approx(expected, abs=0.01)
 
 
+def test_ver_findings_are_localised(demo):
+    r = _run_demo(demo)
+    frag = next(f for f in r.findings if f.check == "labels.components")
+    # Planted fragment: array [50:52, 100:104, 100:104] at spacing (0.8, 0.8, 1.5).
+    assert frag.location_mm == pytest.approx([101.5 * 0.8, 101.5 * 0.8, 50.5 * 1.5])
+    assert r.labels[0].comparison.hd_location_mm is not None
+
+
 def test_ver_reproducible_apart_from_timestamps(demo):
     def stable(r):
         d = r.model_dump(mode="json")

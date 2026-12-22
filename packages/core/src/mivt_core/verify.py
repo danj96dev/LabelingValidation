@@ -11,6 +11,7 @@ import nibabel
 import numpy as np
 import scipy
 import SimpleITK as sitk
+from scipy import ndimage
 
 from mivt_core import __version__
 from mivt_core.geometry import orientation_findings, reader_crosscheck, same_grid
@@ -97,7 +98,23 @@ def _mask_checks(img: sitk.Image, arr: np.ndarray, role: str, profile: Profile,
     return present
 
 
-def _label_checks(label: int, stats: LabelStats, profile: Profile, findings: list[Finding]):
+def _to_mm(img: sitk.Image, zyx) -> list[float]:
+    """Array index (z, y, x), possibly fractional, to a physical LPS point."""
+    x, y, z = (float(v) for v in reversed(list(zyx)))
+    return [round(v, 3) for v in img.TransformContinuousIndexToPhysicalPoint((x, y, z))]
+
+
+def _smallest_component_mm(img: sitk.Image, mask: np.ndarray) -> list[float] | None:
+    lab, n = ndimage.label(mask, structure=np.ones((3, 3, 3)))
+    if n < 2:
+        return None
+    sizes = ndimage.sum_labels(mask, lab, index=range(1, n + 1))
+    smallest = int(np.argmin(sizes)) + 1
+    return _to_mm(img, ndimage.center_of_mass(lab == smallest))
+
+
+def _label_checks(label: int, stats: LabelStats, profile: Profile, findings: list[Finding],
+                  img: sitk.Image | None = None, arr: np.ndarray | None = None):
     spec = profile.labels.get(label)
     if spec is None or stats.voxels == 0:
         return
@@ -109,10 +126,12 @@ def _label_checks(label: int, stats: LabelStats, profile: Profile, findings: lis
                                             f"outside [{lo}, {hi}]",
                                     value=stats.volume_ml, limit=f"[{lo}, {hi}]"))
     if spec.max_components is not None and stats.components > spec.max_components:
+        loc = _smallest_component_mm(img, arr == label) if img is not None else None
         findings.append(Finding(check="labels.components", severity="error", label=label,
                                 message=f"{spec.name}: {stats.components} connected components "
                                         f"(max {spec.max_components})",
-                                value=stats.components, limit=spec.max_components))
+                                value=stats.components, limit=spec.max_components,
+                                location_mm=loc))
 
 
 def _threshold_checks(label: int, name: str, m: ComparisonMetrics, t: Thresholds,
@@ -134,7 +153,7 @@ def _threshold_checks(label: int, name: str, m: ComparisonMetrics, t: Thresholds
             shown = abs(value) if kind == "absmax" else value
             findings.append(Finding(check=f"compare.{metric}", severity="error", label=label,
                                     message=f"{name}: {metric} {shown:.4g} fails {op} {limit}",
-                                    value=value, limit=limit))
+                                    value=value, limit=limit, location_mm=m.hd_location_mm))
 
 
 def verify_case(prediction: str | Path, *, image: str | Path | None = None,
@@ -175,12 +194,14 @@ def verify_case(prediction: str | Path, *, image: str | Path | None = None,
     for label in labels:
         name = profile.label_name(label)
         p_stats = _stats(pred_arr, label, spacing)
-        _label_checks(label, p_stats, profile, findings)
+        _label_checks(label, p_stats, profile, findings, pred.image, pred_arr)
         lr = LabelResult(label=label, name=name, prediction=p_stats)
         if ref_arr is not None:
             lr.reference = _stats(ref_arr, label, spacing)
-            lr.comparison = ComparisonMetrics(**compare(pred_arr == label, ref_arr == label,
-                                                        spacing, profile.nsd_tolerance_mm))
+            m = compare(pred_arr == label, ref_arr == label, spacing, profile.nsd_tolerance_mm)
+            hd_index = m.pop("hd_index")
+            m["hd_location_mm"] = _to_mm(pred.image, hd_index) if hd_index else None
+            lr.comparison = ComparisonMetrics(**m)
             _threshold_checks(label, name, lr.comparison, profile.thresholds_for(label), findings)
         results.append(lr)
 
