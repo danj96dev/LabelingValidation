@@ -103,8 +103,14 @@ def run_smoke_test(app: QApplication, win, out: Path) -> None:
             win.toggle_theme()
             win.set_mode("agreement")
             report["shot_light_bytes"] = _grab(win, out / "04-light.png")
+            html = win._render_report(win.results["case_003"])
+            (out / "05-report.html").write_text(html, encoding="utf-8")
+            report["report_bytes"] = len(html)
+            report["report_snapshots"] = html.count("data:image/png;base64,")
+            report["provider"] = win.results["case_003"]["provenance"]["provider"]
             ok = ("error" not in report["libs"] and report["verdicts"] == SMOKE_EXPECT
-                  and all(report[k] > 5000 for k in report if k.startswith("shot_")))
+                  and all(report[k] > 5000 for k in report if k.startswith("shot_"))
+                  and report["report_snapshots"] >= 1 and report["provider"] == "local")
             return finish(ok, "" if ok else "unexpected verdicts or blank captures")
         QTimer.singleShot(100, tick)
 

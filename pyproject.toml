@@ -53,3 +53,9 @@ name = "core is GUI- and server-free"
 type = "forbidden"
 source_modules = ["mivt_core"]
 forbidden_modules = ["PySide6", "fastapi", "mivt_desktop"]  # PySide6 ban also covers vtkmodules.qt
+
+[[tool.importlinter.contracts]]
+name = "algorithms do not know where they run"
+type = "forbidden"
+source_modules = ["mivt_core.verify", "mivt_core.metrics", "mivt_core.geometry", "mivt_core.io"]
+forbidden_modules = ["mivt_core.providers", "mivt_core.jobs"]

@@ -13,6 +13,7 @@ nav = [
   { "Reference" = [
       "reference/metrics.md",
       "reference/profile.md",
+      "reference/jobs.md",
   ] },
   { "Architecture" = [
       "architecture/overview.md",

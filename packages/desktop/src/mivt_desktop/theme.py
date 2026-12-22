@@ -134,6 +134,10 @@ QPushButton#Primary {{ background: {t.blue}; color: {t.on_accent}; border-color:
 QPushButton#Primary:hover {{ background: {QColor(t.blue).lighter(110).name()}; }}
 QPushButton#Primary:disabled {{ background: {t.elevated}; color: {t.muted}; border-color: {t.seam}; }}
 
+QPushButton#Link {{ border: none; padding: 0; color: {t.blue}; text-align: left; min-height: 0; }}
+QPushButton#Link:hover {{ background: transparent; text-decoration: underline; }}
+QPushButton#Link:focus {{ text-decoration: underline; }}
+
 QToolButton#Seg {{ border-radius: 0; border-right-width: 0; padding: 4px 10px; color: {t.muted}; }}
 QToolButton#Seg:checked {{ background: {t.elevated}; color: {t.text}; }}
 QToolButton#SegLast {{ border-top-left-radius: 0; border-bottom-left-radius: 0; color: {t.muted}; }}

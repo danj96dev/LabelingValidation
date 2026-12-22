@@ -1,4 +1,4 @@
-"""Command-line interface: `mivt verify`, `mivt demo-data`, `mivt selfcheck`.
+"""Command-line interface: `mivt verify`, `mivt report`, `mivt demo-data`, `mivt selfcheck`.
 
 Exit codes: 0 pass, 1 verification failed, 2 usage or input error.
 """
@@ -15,30 +15,70 @@ from mivt_core import __version__
 
 
 def _cmd_verify(args) -> int:
+    from mivt_core.jobs import verify_request
     from mivt_core.profile import load_profile
-    from mivt_core.verify import verify_case
+    from mivt_core.providers import LocalProvider
+    from mivt_core.schemas import VerificationResult
 
+    for path in (args.prediction, args.image, args.reference, args.profile):
+        if path is not None and not Path(path).is_file():
+            print(f"error: no such file: {path}", file=sys.stderr)
+            return 2
     try:
-        profile = load_profile(args.profile)
-        result = verify_case(args.prediction, image=args.image, reference=args.reference,
-                             profile=profile)
-    except (OSError, RuntimeError, ValueError) as exc:
+        load_profile(args.profile)  # fail fast, before a worker starts
+    except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+
+    req = verify_request(args.prediction, image=args.image, reference=args.reference,
+                         profile=args.profile)
+    with LocalProvider(inline=args.inline) as provider:
+        job = provider.submit(req)
+        res = provider.result(job)
+        logs = provider.logs(job)
+    if res.state != "succeeded":
+        print(f"error: {res.error}", file=sys.stderr)
+        if logs and args.verbose:
+            print(logs, file=sys.stderr)
+        return 2
+    result = VerificationResult.model_validate(res.payload)
 
     payload = result.model_dump_json(indent=2)
     if args.out:
         Path(args.out).write_text(payload)
+    if args.report:
+        from mivt_core.report import render_html
+
+        Path(args.report).write_text(render_html(result), encoding="utf-8")
     if args.json:
         print(payload)
     else:
-        _print_summary(result, args.out)
+        _print_summary(result, args.out, args.report)
     return 0 if result.verdict == "pass" else 1
 
 
-def _print_summary(result, out_path) -> None:
+def _cmd_report(args) -> int:
+    from pydantic import ValidationError
+
+    from mivt_core.report import render_html
+    from mivt_core.schemas import VerificationResult
+
+    try:
+        result = VerificationResult.model_validate_json(Path(args.result).read_text())
+    except (OSError, ValidationError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    out = Path(args.out or Path(args.result).with_suffix(".html"))
+    out.write_text(render_html(result, include_snapshots=not args.no_snapshots),
+                   encoding="utf-8")
+    print(f"report: {out}")
+    return 0
+
+
+def _print_summary(result, out_path, report_path=None) -> None:
+    e, w = result.counts["error"], result.counts["warning"]
     print(f"verdict: {result.verdict.upper()}  "
-          f"({result.counts['error']} errors, {result.counts['warning']} warnings)")
+          f"({e} error{'s' * (e != 1)}, {w} warning{'s' * (w != 1)})")
     for lr in result.labels:
         line = f"  [{lr.label}] {lr.name:<16} {lr.prediction.volume_ml:9.2f} mL"
         if lr.comparison:
@@ -50,6 +90,8 @@ def _print_summary(result, out_path) -> None:
         print(f"  {f.severity.upper():<7} {f.check}: {f.message}")
     if out_path:
         print(f"result: {out_path}")
+    if report_path:
+        print(f"report: {report_path}")
 
 
 def _cmd_demo(args) -> int:
@@ -87,8 +129,19 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--reference", help="reference label mask to compare against")
     v.add_argument("--profile", help="verification profile (TOML); default: no thresholds")
     v.add_argument("--out", help="write result JSON here")
+    v.add_argument("--report", help="write a self-contained HTML report here")
     v.add_argument("--json", action="store_true", help="print result JSON instead of a summary")
+    v.add_argument("--inline", action="store_true",
+                   help="run in this process instead of a worker process (debugging)")
+    v.add_argument("-v", "--verbose", action="store_true", help="print worker logs on failure")
     v.set_defaults(fn=_cmd_verify)
+
+    r = sub.add_parser("report", help="render the HTML report for a result JSON")
+    r.add_argument("result", help="result JSON from `mivt verify --out`")
+    r.add_argument("-o", "--out", help="output HTML (default: next to the JSON)")
+    r.add_argument("--no-snapshots", action="store_true",
+                   help="skip slice snapshots (also skipped when inputs are missing)")
+    r.set_defaults(fn=_cmd_report)
 
     d = sub.add_parser("demo-data", help="write a synthetic demo case with known defects")
     d.add_argument("out", help="output directory")

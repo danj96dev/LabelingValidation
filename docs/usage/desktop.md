@@ -35,6 +35,9 @@ nearest axes and its views carry an "oblique" badge. Measurements always use the
 3. Read the verdict and the findings in the inspector. Click a finding, or press **N**, to jump the crosshair
    to where it occurs: the worst boundary point for distance findings, the smallest stray component for
    connectivity findings. The 3D view marks the same point with a blue cursor.
+4. Click **Open report** under the verdict (**Ctrl+R**) to view the [HTML report](verify.md#html-report). It is written to a
+   temporary folder, never next to your data. **Ctrl+E** saves it where you choose, and *Verify ▸ Export result JSON…*
+   saves the raw result.
 
 ### Overlay modes
 
@@ -63,6 +66,7 @@ Press **F1** in the app for this list.
 | N / Shift+N | next / previous finding |
 | V / Shift+V | verify case / all cases |
 | Esc | cancel jobs |
+| Ctrl+R / Ctrl+E | open / export the HTML report |
 | 1 2 3 | agreement / outlines / labels |
 | O, [ ] | overlay on/off, opacity |
 | C, R, W | crosshair, reset views, reset window/level |

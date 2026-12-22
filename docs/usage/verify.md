@@ -2,7 +2,8 @@
 
 ```sh
 mivt verify PREDICTION [--image IMAGE] [--reference REFERENCE] [--profile PROFILE.toml]
-            [--out result.json] [--json]
+            [--out result.json] [--report report.html] [--json] [--inline] [-v]
+mivt report result.json [-o report.html] [--no-snapshots]
 ```
 
 | Input | Effect |
@@ -14,6 +15,10 @@ mivt verify PREDICTION [--image IMAGE] [--reference REFERENCE] [--profile PROFIL
 
 **Exit codes:** `0` pass, `1` fail, `2` usage or input error. Usable directly in CI.
 
+Verification runs as a [job](../reference/jobs.md) in a separate worker process, the same way it runs in the desktop
+app. `--inline` runs it in the CLI's own process, which is useful for debugging and profiling. With `-v`, a failed
+job prints the worker's log, including the traceback.
+
 ## Try it
 
 ```sh
@@ -23,7 +28,7 @@ uv run mivt verify demo/prediction.nii.gz --image demo/image.nii.gz \
 ```
 
 ```text
-verdict: FAIL  (1 errors, 0 warnings)
+verdict: FAIL  (1 error, 0 warnings)
   [1] sphere               33.49 mL  dice 0.9249  hd95 1.79 mm  nsd 0.545
   [2] box                   9.63 mL  dice 0.9984  hd95 0.00 mm  nsd 0.994
   ERROR   labels.components: box: 2 connected components (max 1)
@@ -31,6 +36,18 @@ verdict: FAIL  (1 errors, 0 warnings)
 
 The demo prediction has two planted defects. The sphere is shifted by 2 mm, and its Dice matches the analytic 0.9251.
 The box has a small detached fragment: HD95 ignores it, but `max_components` catches it.
+
+## HTML report
+
+`--report report.html`, or `mivt report result.json` afterwards, writes one self-contained file with no external assets
+and no scripts. It contains:
+
+- the verdict, a per-label metrics table with failing values in red, and the findings with their locations
+- one axial snapshot per label, taken at the slice with the most disagreement, in the desktop app's colours (missed
+  voxels in red, extra in amber, each hatched on its own diagonal). Snapshots need the input files still on disk.
+- the inputs with SHA-256 hashes, the profile and its hash, and provenance: operation, metric spec, tool, library
+  versions and timestamps
+- the intended-use statement and the known limitations
 
 ## Result file
 

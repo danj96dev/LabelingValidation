@@ -16,9 +16,9 @@ optionally send jobs to a self-hosted or commercial processing server.
 |---|---|---|
 | M0 | Packaging spike: PySide6 + VTK + Nuitka on Windows and Linux | Windows passed; Linux not yet tested (CI disabled) |
 | M1 | Core verification engine and `mivt verify` CLI | done: [usage](usage/verify.md), [metric spec](reference/metrics.md) |
-| M2 | Job runner, local provider, HTML reports | next |
-| M3 | Desktop vertical slice | in progress: [desktop app](usage/desktop.md) |
-| M4 | Release hardening: CI builds, SBOM, traceability | |
+| M2 | Job runner, local provider, HTML reports | done: [jobs](reference/jobs.md), [report](usage/verify.md#html-report) |
+| M3 | Desktop vertical slice | done: [desktop app](usage/desktop.md) |
+| M4 | Release hardening: builds, SBOM, traceability | next |
 | M5 | Minimal remote backend (FastAPI) | |
 
 ## Where to read next

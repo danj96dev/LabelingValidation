@@ -5,7 +5,7 @@ The full reasoning is in the [architecture review](review.md). This page is the 
 ```mermaid
 flowchart LR
   subgraph Desktop["mivt_desktop (PySide6 + VTK)"]
-    UI[Workspaces & viewports] --> Bridge[JobWatcher<br/>events → Qt signals]
+    UI[Window & viewports] --> Bridge[VerifyService<br/>job events → Qt signals]
   end
   Bridge --> P{{ProcessingProvider}}
   P --> L[LocalProvider<br/>worker subprocess]
@@ -17,9 +17,11 @@ flowchart LR
 
 ## Rules
 
-1. **`mivt_core` never imports Qt or FastAPI.** `lint-imports` enforces this.
-2. **Jobs reference files by content hash, never by in-memory arrays.** Local and remote execution use one contract,
-   and that is what makes runs reproducible.
+1. **`mivt_core` never imports Qt or FastAPI**, and the algorithms (`verify`, `metrics`, `geometry`, `io`) never
+   import `jobs` or `providers`. `lint-imports` enforces both.
+2. **Jobs reference files, never in-memory arrays**: a path plus an optional SHA-256, which the runner checks before
+   it starts. Local and remote execution use one [contract](../reference/jobs.md), and that is what makes runs
+   reproducible.
 3. **Jobs run in a subprocess** (`spawn`). The UI thread only renders and handles input.
 4. **No automatic upload and no automatic fallback** between local and remote.
 5. **Every result carries provenance**: provider, algorithm version, input hashes, config hash and environment.

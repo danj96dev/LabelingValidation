@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
-from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -129,6 +129,7 @@ class MainWindow(QMainWindow):
         self.queue.caseActivated.connect(self.go_to)
         self.inspector = Inspector(self.t)
         self.inspector.findingActivated.connect(self._jump_to_finding)
+        self.inspector.reportRequested.connect(self.open_report)
         self.inspector.labelSelected.connect(self._jump_to_label)
         self.inspector.visibilityChanged.connect(self._set_visible)
 
@@ -381,6 +382,10 @@ class MainWindow(QMainWindow):
         act(m, "Verify case", self.verify_current, ["V"])
         act(m, "Verify all cases", self.verify_all, ["Shift+V"])
         act(m, "Cancel", self.jobs.cancel, ["Esc"])
+        m.addSeparator()
+        act(m, "Open report", self.open_report, ["Ctrl+R"])
+        act(m, "Export report…", self.export_report, ["Ctrl+E"])
+        act(m, "Export result JSON…", self.export_json)
 
         m = mb.addMenu("&Help")
         act(m, "Keyboard shortcuts", self.show_shortcuts, ["F1"])
@@ -660,7 +665,8 @@ class MainWindow(QMainWindow):
             c = res["counts"]
             secs = self._job_t0.get(f"{d.ref.id}:dur")
             meta = (f"{c['error']} error{'s' * (c['error'] != 1)} · "
-                    f"{c['warning']} warning{'s' * (c['warning'] != 1)} · local"
+                    f"{c['warning']} warning{'s' * (c['warning'] != 1)} · "
+                    f"{res['provenance']['provider']}"
                     + (f" · {secs:.1f} s" if secs else ""))
             self.inspector.set_verdict(res["verdict"], res["verdict"].capitalize(), meta)
             self.inspector.set_findings(res["findings"])
@@ -671,6 +677,62 @@ class MainWindow(QMainWindow):
                                        else "Press V to verify this case.")
             self.inspector.set_findings([])
         self.finding_cursor = -1
+
+    # ============================================================== reports
+    def _current_result(self) -> dict | None:
+        if self.current is None:
+            return None
+        res = self.results.get(self.current.data.ref.id)
+        if res is None:
+            self.statusBar().showMessage("Verify this case first (V).", 4000)
+        return res
+
+    def _render_report(self, res: dict) -> str:
+        from mivt_core.report import render_html
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            return render_html(res)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def open_report(self):
+        """Write the report to a temp folder (never next to the data) and open it."""
+        res = self._current_result()
+        if res is None:
+            return
+        import tempfile
+
+        folder = Path(tempfile.gettempdir()) / "mivt-reports"
+        folder.mkdir(exist_ok=True)
+        out = folder / f"{self.current.data.ref.id}.html"
+        out.write_text(self._render_report(res), encoding="utf-8")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
+        self.statusBar().showMessage(f"Report: {out}", 6000)
+
+    def export_report(self):
+        res = self._current_result()
+        if res is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export report",
+                                              f"{self.current.data.ref.id}-report.html",
+                                              "HTML report (*.html)")
+        if path:
+            Path(path).write_text(self._render_report(res), encoding="utf-8")
+            self.statusBar().showMessage(f"Report saved: {path}", 6000)
+
+    def export_json(self):
+        res = self._current_result()
+        if res is None:
+            return
+        import json
+
+        path, _ = QFileDialog.getSaveFileName(self, "Export result JSON",
+                                              f"{self.current.data.ref.id}-result.json",
+                                              "Result JSON (*.json)")
+        if path:
+            Path(path).write_text(json.dumps(res, indent=2), encoding="utf-8")
+            self.statusBar().showMessage(f"Result saved: {path}", 6000)
 
     def _jump_to_finding(self, f: dict):
         loc = f.get("location_mm")
@@ -774,6 +836,7 @@ class MainWindow(QMainWindow):
             "N / Shift+N            next / previous finding\n"
             "V / Shift+V            verify case / all cases\n"
             "Esc                    cancel jobs\n"
+            "Ctrl+R, Ctrl+E         open / export the HTML report\n"
             "1 2 3                  agreement / outlines / labels overlay\n"
             "O, [ ]                 overlay on/off, opacity\n"
             "C, R, W                crosshair, reset views, reset window/level\n"

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPushButton,
     QSizePolicy,
     QStyle,
     QStyledItemDelegate,
@@ -220,6 +221,7 @@ class CaseQueue(QWidget):
 
 class Inspector(QWidget):
     findingActivated = Signal(dict)       # finding dict
+    reportRequested = Signal()
     labelSelected = Signal(int)
     visibilityChanged = Signal(set)
 
@@ -247,6 +249,17 @@ class Inspector(QWidget):
         self.meta.setWordWrap(True)
         vbox.addWidget(self.verdict)
         vbox.addWidget(self.meta)
+        self.report_btn = QPushButton("Open report")
+        self.report_btn.setObjectName("Link")
+        self.report_btn.setToolTip("Open the HTML report for this case (Ctrl+R)")
+        self.report_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.report_btn.clicked.connect(self.reportRequested)
+        self.report_btn.setVisible(False)
+        rb = QHBoxLayout()
+        rb.setContentsMargins(0, 4, 0, 0)
+        rb.addWidget(self.report_btn)
+        rb.addStretch()
+        vbox.addLayout(rb)
         lay.addLayout(vbox)
         lay.addWidget(_rule())
 
@@ -332,6 +345,7 @@ class Inspector(QWidget):
         self.verdict.style().unpolish(self.verdict)
         self.verdict.style().polish(self.verdict)
         self.meta.setText(meta)
+        self.report_btn.setVisible(state in ("pass", "fail"))
 
     def set_findings(self, findings: list[dict]):
         order = {"error": 0, "warning": 1, "info": 2}
