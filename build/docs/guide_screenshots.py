@@ -4,6 +4,7 @@ Usage:  uv run python build/docs/guide_screenshots.py [walkthrough|review|all]
 
 walkthrough: docs/usage/walkthrough.md (docs/assets/guide/*.png)
 review:      docs/usage/projects.md (docs/assets/guide/projects/*.png)
+dicom:       docs/usage/dicom.md (docs/assets/guide/dicom/*.png), synthetic DICOM only
 
 Drives the real desktop app through a review session on a fresh synthetic dataset (dark theme,
 1440x900, local processing) and writes docs/assets/guide/*.png. The window must be visible on
@@ -274,6 +275,49 @@ class ReviewSession(Session):
         yield
 
 
+class DicomSession(Session):
+    """A project over synthetic DICOM series: open, see the source, add a SEG as a version."""
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("case_001"))
+        yield
+        w.go_to(1)
+        self.until(self.case_shown("case_002"))
+        yield
+        self.shot("d01-dicom-case")
+        sb = w.statusBar()
+        self.shot("d02-status", sb, height=sb.height())
+        yield
+        # a corrected mask arrives as DICOM SEG (written here from the reference)
+        from mivt_core.dicom import SegLabel, write_seg
+
+        case = w.project.case("case_002")
+        seg = self.data.parent / "case_002-corrected-seg.dcm"
+        write_seg(case.ref.reference, case.ref.image, seg,
+                  [SegLabel(1, "sphere"), SegLabel(2, "box")], creator="Annotator^A")
+        w.project.save_version("case_002", seg, "annotator", "dicom-seg")
+        w.reload_project()
+        self.until(lambda: w.current is not None and w.current.data.ref.id == "case_002"
+                   and w.current.data.ref.prediction.name.startswith("v0002"))
+        yield
+        self.shot("d03-seg-version")
+        self.shot("d04-history", w.review)
+        yield
+
+
+def seed_dicom_project(root: Path) -> Path:
+    from mivt_core.project import Project
+
+    data = root / "ct-batch"
+    demo_dataset(data, n_cases=4, dicom=True)
+    proj = Project.create(root / "ct-labeling", data)
+    proj.import_predictions("annotator")
+    return proj.folder
+
+
 def seed_project(root: Path) -> Path:
     """A project mid-way: most cases imported, some reviewed, two not started."""
     from mivt_core.project import Project
@@ -303,26 +347,31 @@ def run(kind: str) -> int:
     win.resize(1440, 900)
     win.move(40, 40)
     win.show()
+    global OUT
     if kind == "review":
-        global OUT
         OUT = ROOT / "docs" / "assets" / "guide" / "projects"
         OUT.mkdir(parents=True, exist_ok=True)
         s = ReviewSession(app, win, seed_project(root))
+    elif kind == "dicom":
+        OUT = ROOT / "docs" / "assets" / "guide" / "dicom"
+        OUT.mkdir(parents=True, exist_ok=True)
+        s = DicomSession(app, win, seed_dicom_project(root))
     else:
+        OUT = ROOT / "docs" / "assets" / "guide"
         OUT.mkdir(parents=True, exist_ok=True)
         data = root / "review-batch"
         demo_dataset(data, n_cases=8)
         s = Session(app, win, data)
     QTimer.singleShot(800, s.tick)
     rc = app.exec()
-    if kind != "review":
+    if kind == "walkthrough":
         print(f"report HTML: {root / 'report-case_002.html'}")
     return rc
 
 
 def main() -> int:
     kind = sys.argv[1] if len(sys.argv) > 1 else "all"
-    kinds = ["walkthrough", "review"] if kind == "all" else [kind]
+    kinds = ["walkthrough", "review", "dicom"] if kind == "all" else [kind]
     return max(run(k) for k in kinds)
 
 

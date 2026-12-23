@@ -50,7 +50,9 @@ def png_bytes(rgb: np.ndarray) -> bytes:
 def _read_lps(path: str):
     import SimpleITK as sitk
 
-    img = sitk.DICOMOrient(sitk.ReadImage(path), "LPS")
+    from mivt_core.io import read_image
+
+    img = sitk.DICOMOrient(read_image(path), "LPS")
     return sitk.GetArrayFromImage(img), img.GetSpacing()
 
 
@@ -78,7 +80,7 @@ def snapshots(result: VerificationResult, max_px: int = 320) -> list[dict]:
             ref, _ = _read_lps(paths["reference"])
             if ref.shape != pred.shape:
                 ref = None
-        if Path(paths.get("image", "")).is_file():
+        if paths.get("image") and Path(paths["image"]).exists():  # a file or a DICOM folder
             image, _ = _read_lps(paths["image"])
             if image.shape != pred.shape:
                 image = None

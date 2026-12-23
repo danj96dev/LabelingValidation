@@ -9,6 +9,8 @@ dependencies = [
     "SimpleITK>=2.4",
     "nibabel>=5.3",
     "pydantic>=2.9",
+    "pydicom>=3.0",
+    "highdicom>=0.25",
 ]
 
 [project.scripts]

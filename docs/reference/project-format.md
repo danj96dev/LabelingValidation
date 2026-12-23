@@ -74,7 +74,8 @@ One JSON object per line, appended when a version is saved:
 | `file` | the mask, next to the log |
 | `note` | free text |
 
-Version files are never overwritten. The mask must be on the case's grid: the same size, spacing, origin and
+Version files are never overwritten. A DICOM SEG added as a version is converted to NIfTI on the case's series
+first (`tool` is then `dicom-seg`). The mask must be on the case's grid: the same size, spacing, origin and
 direction as the case's image (or its prediction, if it has no image).
 
 ## reviews.jsonl

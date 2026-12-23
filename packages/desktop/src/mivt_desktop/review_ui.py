@@ -39,7 +39,8 @@ def when(iso: str) -> str:
 
 
 def tool_text(tool: str) -> str:
-    return {"import:prediction": "prediction", "external": "external file"}.get(
+    return {"import:prediction": "prediction", "external": "external file",
+            "dicom-seg": "DICOM SEG"}.get(
         tool, tool)
 
 

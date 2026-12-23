@@ -5,8 +5,9 @@ labels, compare against a reference (Dice, HD95, NSD, …), and write a self-con
 offline. Optionally, it can send jobs to a self-hosted mivt server, and only after you agree.
 
 **Labeling projects** track every mask as a version and record review decisions (submit, needs fix, accept); see
-[projects and review](docs/usage/projects.md). **In development:** mask editing, 2D and colour images, DICOM,
-object annotations and model pre-labels. See the [labeling plan](docs/architecture/labeling-plan.md).
+[projects and review](docs/usage/projects.md). **DICOM** series open as images, and masks go in and out as DICOM
+SEG; see [DICOM](docs/usage/dicom.md). **In development:** mask editing, 2D and colour images, RTSTRUCT, object
+annotations and model pre-labels. See the [labeling plan](docs/architecture/labeling-plan.md).
 
 > Research and engineering QA only. **Not for diagnostic use.** `mivt` is a working name.
 

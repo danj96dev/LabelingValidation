@@ -109,11 +109,69 @@ def demo_case(out_dir) -> dict:
     return paths
 
 
-def demo_dataset(out_dir, n_cases: int = 8, seed: int = 0) -> list:
+def write_dicom_series(img: sitk.Image, folder, *, patient_id: str = "MIVT-DEMO",
+                       description: str = "synthetic phantom", series_number: int = 1,
+                       study_uid: str | None = None) -> list:
+    """Write a 3D image as a single-frame CT series (one .dcm per slice), as a scanner would.
+
+    Synthetic and anonymous: the patient is "MIVT^PHANTOM". Geometry (origin, spacing,
+    direction) is carried over, so reading the folder back gives the same grid.
+    """
+    from pathlib import Path
+
+    import pydicom
+    from pydicom.dataset import FileMetaDataset
+    from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
+
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    arr = sitk.GetArrayFromImage(img).astype(np.int16)  # z, y, x
+    d = np.array(img.GetDirection()).reshape(3, 3)
+    row_dir, col_dir, normal = d[:, 0], d[:, 1], d[:, 2]
+    sx, sy, sz = img.GetSpacing()
+    origin = np.array(img.GetOrigin())
+    study_uid = study_uid or generate_uid()
+    series_uid, frame_uid = generate_uid(), generate_uid()
+    paths = []
+    for k in range(arr.shape[0]):
+        meta = FileMetaDataset()
+        meta.MediaStorageSOPClassUID = CTImageStorage
+        meta.MediaStorageSOPInstanceUID = generate_uid()
+        meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds = pydicom.Dataset()
+        ds.file_meta = meta
+        ds.SOPClassUID, ds.SOPInstanceUID = CTImageStorage, meta.MediaStorageSOPInstanceUID
+        ds.PatientName, ds.PatientID = "MIVT^PHANTOM", patient_id
+        ds.PatientBirthDate, ds.PatientSex = "", "O"
+        ds.StudyInstanceUID, ds.SeriesInstanceUID = study_uid, series_uid
+        ds.FrameOfReferenceUID = frame_uid
+        ds.StudyDate, ds.StudyTime, ds.StudyID = "20260101", "120000", "1"
+        ds.AccessionNumber, ds.ReferringPhysicianName = "", ""
+        ds.Modality, ds.SeriesDescription = "CT", description
+        ds.SeriesNumber, ds.InstanceNumber = series_number, k + 1
+        ds.Manufacturer = "mivt phantom"
+        ds.ImageType = ["DERIVED", "SECONDARY", "AXIAL"]
+        ds.ImagePositionPatient = [float(v) for v in origin + k * sz * normal]
+        ds.ImageOrientationPatient = [float(v) for v in (*row_dir, *col_dir)]
+        ds.PixelSpacing = [float(sy), float(sx)]  # row spacing, column spacing
+        ds.SliceThickness = float(sz)
+        ds.Rows, ds.Columns = arr.shape[1], arr.shape[2]
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 1
+        ds.RescaleIntercept, ds.RescaleSlope, ds.RescaleType = 0, 1, "HU"
+        ds.PixelData = arr[k].tobytes()
+        path = out / f"IM{k + 1:04d}.dcm"
+        ds.save_as(path, enforce_file_format=True)
+        paths.append(path)
+    return paths
+
+
+def demo_dataset(out_dir, n_cases: int = 8, seed: int = 0, dicom: bool = False) -> list:
     """Write a folder-per-case synthetic dataset plus a shared profile.toml. Returns case dirs.
 
     Cases vary sphere size and position, and the prediction carries a random mix of
-    known defects: a sphere shift, a detached box fragment, a missing box, or none.
+    known defects: a sphere shift, a detached box fragment, a missing box, or none. With
+    `dicom=True` each case's image is a synthetic CT series in `image/` instead of a NIfTI.
     """
     from pathlib import Path
 
@@ -143,7 +201,11 @@ def demo_dataset(out_dir, n_cases: int = 8, seed: int = 0) -> list:
         case = out / f"case_{i + 1:03d}"
         case.mkdir(exist_ok=True)
         ref = labels(False)
-        sitk.WriteImage(intensity_from_mask(ref, seed=i), str(case / "image.nii.gz"))
+        image = intensity_from_mask(ref, seed=i)
+        if dicom:
+            write_dicom_series(image, case / "image", patient_id=f"MIVT-DEMO-{i + 1:03d}")
+        else:
+            sitk.WriteImage(image, str(case / "image.nii.gz"))
         sitk.WriteImage(ref, str(case / "reference.nii.gz"))
         sitk.WriteImage(labels(True), str(case / "prediction.nii.gz"))
         dirs.append(case)

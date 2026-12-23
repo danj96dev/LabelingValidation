@@ -116,7 +116,9 @@ the mask in another tool and add it as a version:
 mivt project add-version liver-batch-03-labels case_002 corrected.nii.gz --tool itk-snap --note "moved the sphere"
 ```
 
-A mask on a different grid from the case (size, spacing, origin or direction) is refused. Press **F5**
+A DICOM SEG works too, for a case whose image is a DICOM series ([DICOM](dicom.md)); it is converted onto the
+series. In the app, *File ▸ Add version from file…* does the same. A mask on a different grid from the case (size,
+spacing, origin or direction) is refused. Press **F5**
 (*File ▸ Reload project*) in the app to pick up versions and decisions made elsewhere. The case is *in progress*
 again and the history lists both versions:
 
@@ -177,6 +179,7 @@ mivt project add-version FOLDER CASE MASK [--tool T] [--note TEXT]
 mivt project submit|accept FOLDER CASE [--note TEXT]
 mivt project needs-fix|reopen|comment FOLDER CASE --note TEXT
 mivt project export FOLDER --csv OUT
+mivt project export-seg FOLDER --out DIR [--accepted]      # DICOM cases only
 ```
 
 Every subcommand takes `--author NAME`. The default is the `MIVT_AUTHOR` environment variable, or your user

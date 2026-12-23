@@ -31,6 +31,7 @@ and [ADR 0003](decisions/0003-labeling-and-general-images.md).
 | L0 | Plan and design direction | done: [plan](architecture/labeling-plan.md#design) |
 | L1 | Projects, versions, review states | done: [projects and review](usage/projects.md), [format](reference/project-format.md) |
 | L2 | Mask editing (3D) | next |
+| L5 | DICOM | in part: [DICOM series and DICOM SEG](usage/dicom.md); series picker, RTSTRUCT and pseudonymised export to come |
 
 The app cannot edit masks yet (L2). Until then, versions come from predictions or from masks made in another tool.
 
@@ -39,6 +40,7 @@ The app cannot edit masks yet (L2). Until then, versions come from predictions o
 - [Getting started](getting-started.md): set up, run, test.
 - [A review session, step by step](usage/walkthrough.md): how the app is used in practice, with screenshots.
 - [Labeling projects and review](usage/projects.md): versions, submit / needs fix / accept, CSV export.
+- [DICOM](usage/dicom.md): DICOM series as images, DICOM SEG export and import.
 - [Verify a segmentation](usage/verify.md): the CLI, with a runnable demo.
 - [Review cases in the desktop app](usage/desktop.md): the workstation and its shortcuts.
 - [Remote processing](usage/remote.md): run a server, connect to it, and what is sent.

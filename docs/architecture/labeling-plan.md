@@ -183,6 +183,21 @@ decisions, is in `.impeccable/surfaces/label-mode.md`, and the chosen sketch is 
 - **Case discovery moved to `mivt_core.dataset`**, so the CLI and projects share it with the desktop. A project
   case may have only an image; it is then unlabeled.
 
+### Decisions made for DICOM (2026-12-23)
+
+- **Done before L2 at the user's request.** The milestones stay in their order otherwise.
+- **Masks stay NIfTI inside mivt.** DICOM SEG is the exchange format at the edges, so the annotation store,
+  undo and verification need no DICOM code.
+- **One reader.** SimpleITK (GDCM) reads series pixel data. pydicom and highdicom (MIT) handle SEG only.
+- **Labelmap SEG with RLE.** Labelmap SEG fits multi-label masks. RLE is lossless and every reader supports it.
+  Original label values travel as tracking ids (`mivt-label-<value>`).
+- **No patient identifiers in the UI.** Only modality, description and image count are shown. Exported SEG
+  files carry the source's patient attributes, as the standard requires; pseudonymised export is still L5 work.
+- **Series are not sent to servers yet.** The refusal happens before any contact with the server. Upload of
+  series needs a multi-file blob format; it belongs with L8.
+- **Synthetic DICOM for tests and docs** (`mivt demo-data --dicom`). Real sample series stay out of tests and
+  screenshots.
+
 ## Risks
 
 | Risk | Mitigation |
@@ -214,7 +229,7 @@ Update this table at the end of every session.
 | L2 | not started | |
 | L3 | not started | |
 | L4 | not started | |
-| L5 | not started | |
+| L5 | in part | done 2026-12-23: DICOM series as case images (largest series when several), DICOM SEG export and import (desktop, CLI, projects), `mivt dicom`, [guide](../usage/dicom.md); requirements DCM-1..8. Open: series picker in the app, RTSTRUCT import, pseudonymised export, enhanced multi-frame images, sending series to a server |
 | L6 | not started | |
 | L7 | not started | |
 | L8 | not started | |

@@ -75,9 +75,16 @@ class _LoadTask(QRunnable):
                 overlay_vtk={m: to_vtk(v, d.spacing, d.origin) for m, v in d.overlays.items()},
                 surfaces=build_surfaces(d),
             )
-            self.signals.done.emit(self.ref.id, loaded)
         except Exception as exc:  # noqa: BLE001 - shown in the UI
-            self.signals.failed.emit(self.ref.id, f"{type(exc).__name__}: {exc}")
+            self._emit(self.signals.failed, f"{type(exc).__name__}: {exc}")
+            return
+        self._emit(self.signals.done, loaded)
+
+    def _emit(self, signal, payload):
+        try:
+            signal.emit(self.ref.id, payload)
+        except RuntimeError:  # the window closed while this case was preloading
+            pass
 
 
 class MainWindow(QMainWindow):
@@ -180,11 +187,14 @@ class MainWindow(QMainWindow):
         self.st_profile.setFont(theme.mono_font(8.5))
         self.st_cursor = QLabel("")
         self.st_cursor.setFont(theme.mono_font(8.5))
+        self.st_image = QLabel("")
+        self.st_image.setToolTip("Where the image comes from. Patient identifiers are never "
+                                 "shown.")
         self.st_author = QLabel("")
         self.st_author.setToolTip("Name recorded with your versions and review decisions. "
                                   "Change it in File > Your name.")
         self.st_author.setVisible(False)
-        for w in (self.st_worker, self.st_profile, self.st_author):
+        for w in (self.st_worker, self.st_profile, self.st_image, self.st_author):
             sb.addWidget(w)
         sb.addPermanentWidget(self.st_cursor)
         sb.addPermanentWidget(QLabel("Research use only · not for diagnostic use"))
@@ -285,9 +295,9 @@ class MainWindow(QMainWindow):
         f.setWeight(f.Weight.DemiBold)
         title.setFont(f)
         body = QLabel(
-            "Choose a folder of cases (one subfolder per case, each holding image, prediction\n"
-            "and optionally reference NIfTI files), or a project folder. A profile.toml next to\n"
-            "the cases sets the verification rules.")
+            "Choose a folder of cases (one subfolder per case, each holding an image as NIfTI\n"
+            "or a DICOM series, plus prediction and reference masks), a DICOM series folder,\n"
+            "or a project folder. A profile.toml next to the cases sets the verification rules.")
         body.setObjectName("Muted")
         row = QHBoxLayout()
         b_open = QPushButton("Open folder…")
@@ -378,6 +388,10 @@ class MainWindow(QMainWindow):
         self.act_reload = act(m, "Reload project", self.reload_project, ["F5"])
         act(m, "Your name…", self.set_author)
         m.addSeparator()
+        self.act_add_version = act(m, "Add version from file…", self.add_version_from_file)
+        self.act_export_seg = act(m, "Export mask as DICOM SEG…", self.export_seg,
+                                  ["Ctrl+Shift+E"])
+        m.addSeparator()
         act(m, "Quit", self.close, ["Ctrl+Q"])
 
         m = mb.addMenu("&Case")
@@ -451,6 +465,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "act_new_project"):
             self.act_new_project.setEnabled(on and self.project is None)
             self.act_reload.setEnabled(self.project is not None)
+            self.act_add_version.setEnabled(on and self.project is not None)
+            self.act_export_seg.setEnabled(on)
 
     # ============================================================== dataset
     def open_dialog(self):
@@ -473,10 +489,11 @@ class MainWindow(QMainWindow):
         if Project.is_project(folder):
             self.open_project(folder)
             return
-        cases, profile = D.discover(folder)
+        cases, profile = D.discover(folder, need_prediction=False)
         if not cases:
             QMessageBox.warning(self, "No cases found",
-                                f"No case with a prediction NIfTI was found in\n{folder}")
+                                "No case was found: a case needs an image (NIfTI or a DICOM "
+                                f"series) or a prediction NIfTI.\n\n{folder}")
             return
         self.project = None
         self.dataset_root = Path(folder)
@@ -634,6 +651,61 @@ class MainWindow(QMainWindow):
         self._refresh_review()
         self.statusBar().showMessage(f"{c.id}: {c.state.replace('_', ' ')}", 4000)
 
+    def add_version_from_file(self):
+        """A mask made elsewhere (NIfTI, or DICOM SEG for a DICOM case) as the next version."""
+        c = self._project_case()
+        if c is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, f"Add a version to {c.id}", str(c.ref.folder),
+            "Masks (*.nii.gz *.nii *.dcm);;NIfTI (*.nii.gz *.nii);;DICOM SEG (*.dcm)")
+        if not path:
+            return
+        tool = "dicom-seg" if path.lower().endswith(".dcm") else "external"
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            v = self.project.save_version(c.id, path, self.author, tool)
+        except (ProjectError, OSError, ValueError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Cannot add the version", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        self.reload_project()
+        self.statusBar().showMessage(f"{c.id}: saved {v.id}", 5000)
+
+    def export_seg(self):
+        """The mask on screen (a project's latest version, or the prediction) as DICOM SEG."""
+        if self.current is None:
+            return
+        ref = self.cases[self.index]
+        if ref.image is None or not Path(ref.image).is_dir():
+            QMessageBox.information(self, "Export DICOM SEG",
+                                    "DICOM SEG needs the case image to be a DICOM series.")
+            return
+        if ref.prediction is None:
+            self.statusBar().showMessage("This case has no mask to export yet.", 4000)
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export mask as DICOM SEG",
+                                              f"{ref.id}-seg.dcm", "DICOM SEG (*.dcm)")
+        if not path:
+            return
+        from mivt_core.dicom import SegLabel, write_seg
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            if self.project is not None and self.project.case(ref.id).versions:
+                self.project.export_seg(ref.id, path, creator=self.author)
+            else:
+                labels = [SegLabel(lab, self.label_name(lab))
+                          for lab in self.current.data.labels]
+                write_seg(ref.prediction, ref.image, path, labels, creator=self.author)
+        except (ProjectError, OSError, ValueError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Export DICOM SEG", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        self.statusBar().showMessage(f"DICOM SEG saved: {path}", 6000)
+
     def next_to_review(self):
         if self.project is None:
             return
@@ -730,6 +802,7 @@ class MainWindow(QMainWindow):
         self._refresh_inspector()
         self._refresh_review()
         self.slice_views[self.active_axis].setFocus()  # not the Prev button
+        self.st_image.setText(d.source)
         self.caseShown.emit(d.ref.id)
 
     # ============================================================== position & slices

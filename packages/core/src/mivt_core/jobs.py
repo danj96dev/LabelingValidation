@@ -227,11 +227,11 @@ def validate(req: JobRequest) -> Operation:
 
 def run_job(req: JobRequest, ctx: Context) -> dict:
     """Validate, check input hashes, run. Raises on failure (the caller records the error)."""
-    from mivt_core.io import sha256_file
+    from mivt_core.io import sha256_input
 
     op = validate(req)
     for key, ref in req.inputs.items():
-        if ref.sha256 is not None and sha256_file(ref.path) != ref.sha256:
+        if ref.sha256 is not None and sha256_input(ref.path)[0] != ref.sha256:
             raise ValueError(f"input {key!r} does not match its sha256: {ref.path}")
     return op.run(req, ctx)
 

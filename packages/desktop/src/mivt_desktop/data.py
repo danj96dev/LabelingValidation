@@ -14,6 +14,7 @@ import SimpleITK as sitk
 from scipy import ndimage
 
 from mivt_core import dataset as _ds
+from mivt_core.io import read_image
 from mivt_core.metrics import boundary
 
 # Overlay codes in the uint8 display volume. 1..199 are label ids.
@@ -26,6 +27,22 @@ CODE_REF_OUTLINE = 220     # reference boundary (outline mode)
 # Discovery lives in core (the CLI and projects use it too); re-exported for the UI.
 CaseRef = _ds.CaseRef
 discover = _ds.discover
+
+
+def image_source(ref: CaseRef) -> str:
+    """"DICOM CT · arterial · 101 images", "NIfTI", or "" when there is no image. Never shows
+    patient identifiers."""
+    if ref.image is None:
+        return ""
+    if ref.image.is_dir():
+        from mivt_core.dicom import list_series
+
+        series = list_series(ref.image)
+        if not series:
+            return "DICOM (no image series)"
+        more = f" · {len(series) - 1} more series not shown" if len(series) > 1 else ""
+        return f"DICOM {series[0].summary}{more}"
+    return "NIfTI" if ref.image.name.lower().endswith((".nii", ".nii.gz")) else ref.image.suffix
 
 
 def _orient(img: sitk.Image) -> sitk.Image:
@@ -44,6 +61,7 @@ class CaseData:
     oblique: bool
     labels: list[int]
     intensity_range: tuple[float, float]
+    source: str = ""             # where the image came from, for the status bar
     overlays: dict[str, np.ndarray] = field(default_factory=dict)  # mode -> uint8 code volume
     # Overview ruler data per axis (0=x sagittal, 1=y coronal, 2=z axial): per-slice counts.
     missed: dict[int, np.ndarray] = field(default_factory=dict)
@@ -94,16 +112,16 @@ def _default_window(image: np.ndarray) -> tuple[float, float]:
 
 def load_case(ref: CaseRef) -> CaseData:
     """Read, reorient and derive everything the views need. Runs off the UI thread."""
-    grid = ref.prediction if ref.prediction is not None else ref.image
-    if grid is None:
+    if ref.prediction is None and ref.image is None:
         raise ValueError(f"case {ref.id} has neither an image nor a mask")
-    raw = sitk.ReadImage(str(grid))
+    raw_image = read_image(ref.image) if ref.image is not None else None
+    raw = sitk.ReadImage(str(ref.prediction)) if ref.prediction is not None else raw_image
     pred_img = _orient(raw)
     raw_dir = np.array(raw.GetDirection()).reshape(3, 3)
     oblique = bool(np.max(np.abs(np.abs(raw_dir) - np.round(np.abs(raw_dir)))) > 1e-3)
     if ref.prediction is not None:
         pred = sitk.GetArrayFromImage(pred_img).astype(np.uint16)
-    else:  # an unlabelled project case: an empty mask on the image grid
+    else:  # no mask yet: an empty one on the image grid
         pred = np.zeros(sitk.GetArrayViewFromImage(pred_img).shape, np.uint16)
 
     ref_arr = None
@@ -112,8 +130,8 @@ def load_case(ref: CaseRef) -> CaseData:
         if r_img.GetSize() == pred_img.GetSize():
             ref_arr = sitk.GetArrayFromImage(r_img).astype(np.uint16)
 
-    if ref.image is not None:
-        im = _orient(sitk.ReadImage(str(ref.image)))
+    if raw_image is not None:
+        im = _orient(raw_image)
         image = (sitk.GetArrayFromImage(im).astype(np.float32)
                  if im.GetSize() == pred_img.GetSize() else pred.astype(np.float32))
     else:
@@ -124,9 +142,11 @@ def load_case(ref: CaseRef) -> CaseData:
     if ref_arr is not None:
         labels = sorted(set(labels) | ({int(v) for v in np.unique(ref_arr)} - {0}))
 
+    source = image_source(ref)
     data = CaseData(ref=ref, image=image, prediction=pred, reference=ref_arr,
                     spacing=tuple(pred_img.GetSpacing()), origin=tuple(pred_img.GetOrigin()),
-                    oblique=oblique, labels=labels, intensity_range=(float(lo), float(hi)))
+                    oblique=oblique, labels=labels, intensity_range=(float(lo), float(hi)),
+                    source=source)
     _build_overlays(data)
     return data
 

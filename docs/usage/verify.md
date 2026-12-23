@@ -9,7 +9,7 @@ mivt report result.json [-o report.html] [--no-snapshots]
 | Input | Effect |
 |---|---|
 | `PREDICTION` only | single-mask checks: label map, volumes, components, orientation, header cross-check |
-| `--image` | also checks that the mask is on the image's voxel grid |
+| `--image` | also checks that the mask is on the image's voxel grid. A file, or a folder holding a DICOM series ([DICOM](dicom.md)) |
 | `--reference` | also computes the [comparison metrics](../reference/metrics.md) per label and applies thresholds |
 | `--profile` | the [rules](../reference/profile.md); without it, metrics are reported but no thresholds are applied |
 

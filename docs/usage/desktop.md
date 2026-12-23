@@ -19,11 +19,13 @@ The app accepts either one case folder or a folder whose subfolders are cases. E
 
 | File | Names accepted | Required |
 |---|---|---|
-| Prediction | `prediction`, `pred`, `seg`, `segmentation`, `label`, `mask` | yes |
+| Prediction | `prediction`, `pred`, `seg`, `segmentation`, `label`, `mask` | no; without one the case is shown for viewing, and verification skips it |
 | Reference | `reference`, `ref`, `gt`, `ground_truth`, `groundtruth`, `truth` | no; Dice and distances need it |
-| Image | `image`, `img`, `ct`, `mri`, `volume` | no; the overlay is drawn on the mask alone |
+| Image | `image`, `img`, `ct`, `mri`, `volume`, or a DICOM series | no; the overlay is drawn on the mask alone |
 
-Files must be NIfTI (`.nii` or `.nii.gz`). If a `profile.toml` sits in the dataset folder, it sets the
+Masks must be NIfTI (`.nii` or `.nii.gz`). The image can be NIfTI or a DICOM series: DICOM files in the case
+folder itself, or in a subfolder named `image`, `ct`, `mri`, `dicom` or `series` (see [DICOM](dicom.md)). A case
+needs an image or a prediction. If a `profile.toml` sits in the dataset folder, it sets the
 label names and thresholds ([profile reference](../reference/profile.md)). Without one, metrics are computed but no thresholds apply.
 
 Volumes are shown in LPS, in radiological convention (patient right on screen left). An oblique volume is shown on its

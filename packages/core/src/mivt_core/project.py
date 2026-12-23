@@ -31,7 +31,7 @@ import SimpleITK as sitk
 from pydantic import BaseModel, ConfigDict, Field
 
 from mivt_core.dataset import CaseRef, discover
-from mivt_core.io import sha256_file
+from mivt_core.io import grid_difference, image_grid, sha256_file
 
 PROJECT_FILE = "mivt-project.toml"
 PROJECT_SCHEMA_VERSION = "1"
@@ -42,9 +42,6 @@ STATE_TEXT = {"unlabeled": "Unlabeled", "in_progress": "In progress", "submitted
               "needs_fix": "Needs fix", "accepted": "Accepted"}
 DECISIONS = ("submit", "accept", "needs_fix", "reopen")
 EventKind = Literal["submit", "accept", "needs_fix", "reopen", "comment"]
-
-# Geometry tolerances for a new version against the case grid (same as the profile defaults).
-_SPACING_TOL, _ORIGIN_TOL, _DIRECTION_TOL = 1e-4, 1e-3, 1e-5
 
 
 class ProjectError(ValueError):
@@ -190,26 +187,6 @@ def dump_config(cfg: ProjectConfig) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _grid(path: Path):
-    r = sitk.ImageFileReader()
-    r.SetFileName(str(path))
-    r.ReadImageInformation()
-    return r.GetSize(), r.GetSpacing(), r.GetOrigin(), r.GetDirection()
-
-
-def _same_grid(a, b) -> str | None:
-    (sa, pa, oa, da), (sb, pb, ob, db) = a, b
-    if sa != sb:
-        return f"size {sa} vs {sb}"
-    if any(abs(x - y) > _SPACING_TOL for x, y in zip(pa, pb, strict=True)):
-        return f"spacing {pa} vs {pb}"
-    if any(abs(x - y) > _ORIGIN_TOL for x, y in zip(oa, ob, strict=True)):
-        return f"origin {oa} vs {ob}"
-    if any(abs(x - y) > _DIRECTION_TOL for x, y in zip(da, db, strict=True)):
-        return "direction differs"
-    return None
-
-
 class Project:
     def __init__(self, folder: Path, config: ProjectConfig):
         self.folder = folder
@@ -330,11 +307,13 @@ class Project:
         c = self.case(case_id)
         mask = Path(mask)
         name = mask.name.lower()
+        if name.endswith(".dcm"):  # DICOM SEG: convert onto the case's series first
+            return self._save_seg(c, mask, author, tool, note)
         if not name.endswith((".nii.gz", ".nii")):
-            raise ProjectError("versions are NIfTI masks (.nii.gz or .nii)")
+            raise ProjectError("versions are NIfTI masks (.nii.gz or .nii) or DICOM SEG (.dcm)")
         grid_src = c.ref.image or c.ref.prediction
         if grid_src is not None:
-            why = _same_grid(_grid(mask), _grid(grid_src))
+            why = grid_difference(image_grid(mask), image_grid(grid_src))
             if why:
                 raise ProjectError(f"mask is not on the case grid ({why})")
         n = len(c.versions) + 1
@@ -355,6 +334,39 @@ class Project:
         _append(d / "history.jsonl", v)
         c.versions.append(v)
         return v
+
+    def _save_seg(self, c: ProjectCase, seg: Path, author: str, tool: str,
+                  note: str) -> Version:
+        import tempfile
+
+        from mivt_core.dicom import read_seg
+
+        if c.ref.image is None or not Path(c.ref.image).is_dir():
+            raise ProjectError("a DICOM SEG needs the case image to be a DICOM series")
+        try:
+            img, _labels = read_seg(seg, c.ref.image)
+        except ValueError as exc:
+            raise ProjectError(str(exc)) from exc
+        with tempfile.TemporaryDirectory() as tmp:
+            nii = Path(tmp) / "seg.nii.gz"
+            sitk.WriteImage(img, str(nii), useCompression=True)
+            return self.save_version(c.id, nii, author, tool,
+                                     note or f"from DICOM SEG {seg.name}")
+
+    def export_seg(self, case_id: str, out: str | Path, version_id: str | None = None,
+                   creator: str = "") -> Path:
+        """The case's latest (or given) version as DICOM SEG, referencing its series."""
+        from mivt_core.dicom import SegLabel, write_seg
+
+        c = self.case(case_id)
+        if c.ref.image is None or not Path(c.ref.image).is_dir():
+            raise ProjectError(f"{case_id}: the image is not a DICOM series")
+        labels = [SegLabel(v, d.name, d.color) for v, d in self.config.labels.items()]
+        try:
+            return write_seg(self.version_path(case_id, version_id), c.ref.image, out, labels,
+                             creator=creator, description=f"{self.config.name} {c.id}")
+        except ValueError as exc:
+            raise ProjectError(str(exc)) from exc
 
     def import_predictions(self, author: str) -> list[str]:
         """Make each case's source prediction its first version (a starting point to

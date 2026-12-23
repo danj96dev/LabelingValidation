@@ -33,6 +33,22 @@ class CaseRef:
     reference: Path | None
 
 
+DICOM_DIRS = (*NAMES["image"], "dicom", "series")
+
+
+def _dicom_image(folder: Path) -> Path | None:
+    """A DICOM series as the image: DICOM files in the case folder itself, or in a
+    subfolder named image / ct / mri / dicom / series."""
+    from mivt_core.dicom import is_series_folder
+
+    if is_series_folder(folder):
+        return folder
+    for sub in sorted(p for p in folder.iterdir() if p.is_dir()):
+        if sub.name.lower() in DICOM_DIRS and is_series_folder(sub):
+            return sub
+    return None
+
+
 def case_in(folder: Path, need_prediction: bool = True) -> CaseRef | None:
     files = [p for p in folder.iterdir() if p.is_file() and is_nifti(p)]
     found: dict[str, Path] = {}
@@ -40,6 +56,8 @@ def case_in(folder: Path, need_prediction: bool = True) -> CaseRef | None:
         for p in files:
             if stem(p) in names and role not in found:
                 found[role] = p
+    if "image" not in found and (dcm := _dicom_image(folder)) is not None:
+        found["image"] = dcm
     if "prediction" not in found and (need_prediction or "image" not in found):
         return None
     return CaseRef(id=folder.name, folder=folder, image=found.get("image"),
@@ -51,9 +69,10 @@ def discover(folder: str | Path, need_prediction: bool = True
     """A folder is either one case, or a dataset of case subfolders (sorted by name).
 
     A case folder holds NIfTI files named image / prediction / reference (common synonyms
-    accepted). A `profile.toml` in the dataset folder is used for verification. With
-    `need_prediction=False` (projects), a case with only an image counts too: it is a case
-    still to be labelled.
+    accepted). The image may instead be a DICOM series (see `_dicom_image`); masks stay
+    NIfTI. A `profile.toml` in the dataset folder is used for verification. With
+    `need_prediction=False` (projects, viewing), a case with only an image counts too: it
+    is a case still to be labelled.
     """
     root = Path(folder)
     profile = root / "profile.toml"

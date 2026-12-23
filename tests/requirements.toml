@@ -205,3 +205,35 @@ text = "The CSV export has one row per case with its review state, latest versio
 [PRJ-9]
 area = "Projects"
 text = "The CLI creates projects, imports predictions, records versions and decisions, and exits 2 on a refused request."
+
+[DCM-1]
+area = "DICOM"
+text = "A folder holding a DICOM series opens as a case image with the geometry of the series, including oblique orientations; with several series, the largest is used."
+
+[DCM-2]
+area = "DICOM"
+text = "Verification with a DICOM series as the image gives the same result as with the same image as NIfTI; provenance hashes every instance of the series."
+
+[DCM-3]
+area = "DICOM"
+text = "Masks export to DICOM SEG and import back voxel for voxel, keeping label values and names."
+
+[DCM-4]
+area = "DICOM"
+text = "A mask that is not on the series grid is not exported, and a SEG that references another series is not imported."
+
+[DCM-5]
+area = "DICOM"
+text = "A project accepts a DICOM SEG as a version (converted onto the case's series) and exports versions as DICOM SEG."
+
+[DCM-6]
+area = "DICOM"
+text = "DICOM series are not sent to a remote server; the submission is refused before anything is sent."
+
+[DCM-7]
+area = "DICOM"
+text = "The app's description of a DICOM image never contains patient identifiers."
+
+[DCM-8]
+area = "DICOM"
+text = "The CLI lists series, exports and imports DICOM SEG, and exits 2 on a refused request."

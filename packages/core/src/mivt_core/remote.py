@@ -137,6 +137,10 @@ class RemoteProvider(JobBook):
 
     def submit(self, req: JobRequest, *, idempotency_key: str | None = None,
                transfer: TransferAuthorization | None = None) -> str:
+        series = [Path(ref.path).name for ref in req.inputs.values() if Path(ref.path).is_dir()]
+        if series:  # checked first: refused without contacting the server at all
+            raise ValueError("DICOM series are not sent to servers yet: "
+                             + ", ".join(series) + ". Verify locally, or convert to NIfTI.")
         self._validate(req)
         not_covered = [ref.path for ref in req.inputs.values()
                        if transfer is None or not transfer.covers(self.url, ref.path)]

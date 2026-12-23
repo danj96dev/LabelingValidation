@@ -1,5 +1,5 @@
-"""Command-line interface: `mivt verify`, `mivt report`, `mivt project`, `mivt demo-data`,
-`mivt selfcheck`.
+"""Command-line interface: `mivt verify`, `mivt report`, `mivt project`, `mivt dicom`,
+`mivt demo-data`, `mivt selfcheck`.
 
 Exit codes: 0 pass, 1 verification failed, 2 usage or input error.
 """
@@ -22,7 +22,8 @@ def _cmd_verify(args) -> int:
     from mivt_core.schemas import VerificationResult
 
     for path in (args.prediction, args.image, args.reference, args.profile):
-        if path is not None and not Path(path).is_file():
+        if path is not None and not Path(path).is_file() and not (
+                path == args.image and Path(path).is_dir()):
             print(f"error: no such file: {path}", file=sys.stderr)
             return 2
     try:
@@ -150,6 +151,19 @@ def _cmd_project(args) -> int:
             print(f"{args.case}: saved {v.id} ({v.sha256[:12]})")
         elif args.action == "export":
             print(f"csv: {proj.export_csv(args.csv)}")
+        elif args.action == "export-seg":
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            n = 0
+            for c in proj.cases:
+                if not c.versions or (args.accepted and c.state != "accepted"):
+                    continue
+                if c.ref.image is None or not c.ref.image.is_dir():
+                    print(f"  {c.id}: skipped (image is not DICOM)", file=sys.stderr)
+                    continue
+                proj.export_seg(c.id, out / f"{c.id}-seg.dcm", creator=author)
+                n += 1
+            print(f"{n} DICOM SEG file(s) in {out}")
         else:
             fn = {"submit": proj.submit, "accept": proj.accept, "needs-fix": proj.needs_fix,
                   "reopen": proj.reopen, "comment": proj.comment}[args.action]
@@ -161,11 +175,50 @@ def _cmd_project(args) -> int:
     return 0
 
 
+def _cmd_dicom(args) -> int:
+    from mivt_core import dicom
+
+    try:
+        if args.action == "info":
+            series = dicom.list_series(args.folder)
+            if not series:
+                print(f"no DICOM image series in {args.folder}", file=sys.stderr)
+                return 2
+            for i, s in enumerate(series):
+                mark = "*" if i == 0 else " "
+                print(f"{mark} {s.uid}  {s.modality or 'DICOM'}, "
+                      f"{s.description or '(no description)'}, {len(s.files)} images")
+            if len(series) > 1:
+                print("* = used by default (the largest series)")
+        elif args.action == "export-seg":
+            from mivt_core.profile import load_profile
+
+            labels = None
+            if args.profile:
+                labels = [dicom.SegLabel(v, spec.name)
+                          for v, spec in load_profile(args.profile).labels.items()]
+            out = dicom.write_seg(args.mask, args.series, args.out, labels,
+                                  series_uid=args.series_uid, creator=args.creator or "")
+            print(f"seg: {out}")
+        else:  # import-seg
+            import SimpleITK as sitk
+
+            img, labels = dicom.read_seg(args.seg, args.series, series_uid=args.series_uid)
+            sitk.WriteImage(img, args.out, useCompression=True)
+            print(f"mask: {args.out}")
+            for lab in labels:
+                print(f"  {lab.value}: {lab.name}")
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _cmd_demo(args) -> int:
     from mivt_core.phantoms import demo_case, demo_dataset
 
     if args.cases:
-        dirs = demo_dataset(args.out, n_cases=args.cases)
+        dirs = demo_dataset(args.out, n_cases=args.cases, dicom=args.dicom)
         print(f"{len(dirs)} cases in {args.out} (open the folder in the desktop app)")
         return 0
     paths = demo_case(args.out)
@@ -256,12 +309,37 @@ def build_parser() -> argparse.ArgumentParser:
     pe = psub.add_parser("export", help="write a CSV with one row per case")
     pe.add_argument("folder")
     pe.add_argument("--csv", required=True, help="output CSV")
+    ps = psub.add_parser("export-seg",
+                         help="write the latest version of every DICOM case as DICOM SEG")
+    ps.add_argument("folder")
+    ps.add_argument("--out", required=True, help="output folder")
+    ps.add_argument("--accepted", action="store_true", help="only accepted cases")
     pj.set_defaults(fn=_cmd_project)
+
+    dc = sub.add_parser("dicom", help="DICOM series and DICOM SEG")
+    dsub = dc.add_subparsers(dest="action", required=True)
+    di = dsub.add_parser("info", help="list the image series in a folder")
+    di.add_argument("folder")
+    de = dsub.add_parser("export-seg", help="write a NIfTI label mask as DICOM SEG")
+    de.add_argument("mask", help="label mask on the series grid (NIfTI)")
+    de.add_argument("--series", required=True, help="folder of the source DICOM series")
+    de.add_argument("--out", required=True, help="output .dcm")
+    de.add_argument("--profile", help="profile.toml for label names")
+    de.add_argument("--creator", help="content creator (Family^Given)")
+    de.add_argument("--series-uid", help="which series, when the folder holds several")
+    dm = dsub.add_parser("import-seg", help="convert a DICOM SEG to a NIfTI label mask")
+    dm.add_argument("seg", help="DICOM SEG file")
+    dm.add_argument("--series", required=True, help="folder of the referenced series")
+    dm.add_argument("--out", required=True, help="output NIfTI (.nii.gz)")
+    dm.add_argument("--series-uid", help="which series, when the folder holds several")
+    dc.set_defaults(fn=_cmd_dicom)
 
     d = sub.add_parser("demo-data", help="write a synthetic demo case with known defects")
     d.add_argument("out", help="output directory")
     d.add_argument("--cases", type=int, default=0,
                    help="write a folder-per-case dataset with N cases instead of one case")
+    d.add_argument("--dicom", action="store_true",
+                   help="with --cases: write each image as a synthetic DICOM CT series")
     d.set_defaults(fn=_cmd_demo)
 
     s = sub.add_parser("selfcheck",
