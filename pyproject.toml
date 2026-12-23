@@ -3,7 +3,7 @@ name = "mivt-workspace"
 version = "0.0.0"
 description = "Workspace root (not distributed). Product name 'mivt' is a placeholder."
 requires-python = ">=3.12,<3.13"
-dependencies = ["mivt-core", "mivt-desktop"]
+dependencies = ["mivt-core", "mivt-desktop", "mivt-server"]
 
 [dependency-groups]
 dev = [
@@ -26,6 +26,7 @@ members = ["packages/*"]
 [tool.uv.sources]
 mivt-core = { workspace = true }
 mivt-desktop = { workspace = true }
+mivt-server = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -38,24 +39,29 @@ select = ["E", "F", "W", "I", "B", "UP"]
 "packages/desktop/src/mivt_desktop/theme.py" = ["E501"]  # Qt stylesheet lines
 
 [tool.ruff.lint.isort]
-known-first-party = ["mivt_core", "mivt_desktop", "conftest"]
+known-first-party = ["mivt_core", "mivt_desktop", "mivt_server", "conftest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 qt_api = "pyside6"
 
 [tool.importlinter]
-root_packages = ["mivt_core", "mivt_desktop"]
+root_packages = ["mivt_core", "mivt_desktop", "mivt_server"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "core is GUI- and server-free"
 type = "forbidden"
 source_modules = ["mivt_core"]
-forbidden_modules = ["PySide6", "fastapi", "mivt_desktop"]  # PySide6 ban also covers vtkmodules.qt
+forbidden_modules = ["PySide6", "fastapi", "uvicorn", "mivt_desktop", "mivt_server"]  # PySide6 ban also covers vtkmodules.qt
 
 [[tool.importlinter.contracts]]
 name = "algorithms do not know where they run"
 type = "forbidden"
 source_modules = ["mivt_core.verify", "mivt_core.metrics", "mivt_core.geometry", "mivt_core.io"]
-forbidden_modules = ["mivt_core.providers", "mivt_core.jobs"]
+forbidden_modules = ["mivt_core.providers", "mivt_core.jobs", "mivt_core.remote"]
+
+[[tool.importlinter.contracts]]
+name = "desktop and server never import each other"
+type = "independence"
+modules = ["mivt_desktop", "mivt_server"]

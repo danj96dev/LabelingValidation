@@ -1,7 +1,8 @@
 """Qt bridge to a ProcessingProvider: submit verification jobs, turn job events into signals.
 
 The provider API is synchronous; `poll()` never blocks, so a QTimer on the UI thread reads
-new events. Cancel cancels every unfinished job; nothing is retried automatically.
+new events. Cancel cancels every unfinished job; nothing is retried automatically, and a job that
+cannot be submitted (no consent, server unreachable) fails; it never runs elsewhere instead.
 """
 
 from __future__ import annotations
@@ -43,6 +44,17 @@ class VerifyService(QObject):
         return self.provider.name
 
     @property
+    def remote(self) -> bool:
+        return self.provider.name.startswith("remote:")
+
+    def set_provider(self, provider: ProcessingProvider) -> None:
+        """Switch where new jobs run. Only while idle: running jobs are never moved."""
+        if self._active:
+            raise RuntimeError("cannot switch processing location while jobs are running")
+        self.provider.close()
+        self.provider = provider
+
+    @property
     def busy(self) -> bool:
         return bool(self._active)
 
@@ -50,17 +62,23 @@ class VerifyService(QObject):
     def queued(self) -> int:
         return len(self._active)
 
-    def submit(self, jobs: list[Job]):
+    def submit(self, jobs: list[Job], transfer=None):
         running_cases = {cid for cid, _ in self._active.values()}
         for j in jobs:
             if j.case_id in running_cases:
                 continue
             req = verify_request(j.prediction, image=j.image, reference=j.reference,
                                  profile=j.profile)
-            job_id = self.provider.submit(req)
+            try:
+                job_id = self.provider.submit(req, transfer=transfer)
+            except (ConnectionError, PermissionError, RuntimeError, ValueError) as exc:
+                self.failed.emit(j.case_id, str(exc))
+                continue
             self._active[job_id] = (j.case_id, 0)
         if self._active:
             self._timer.start()
+        else:
+            self.idle.emit()
 
     def cancel(self):
         dropped = []

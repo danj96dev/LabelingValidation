@@ -83,5 +83,6 @@ Press **F1** in the app for this list.
 
 ## Processing location
 
-The **Local** pill in the top bar means the work runs on this computer and no data leaves it. Remote processing
-(milestone M5) will always be an explicit choice per job. The app never falls back silently from one to the other.
+The **Local** pill in the top bar means the work runs on this computer and no data leaves it. Click it to choose a
+[mivt server](remote.md) instead. The pill then turns amber and reads **Remote · host**, and the app asks before it
+sends any file. The app never falls back silently from one to the other.

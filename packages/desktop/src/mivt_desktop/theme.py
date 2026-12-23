@@ -120,7 +120,9 @@ QLabel#CaseTitle {{ color: {t.text}; font-weight: 600; }}
 QLabel#Verdict[verdict="pass"] {{ color: {t.green}; }}
 QLabel#Verdict[verdict="fail"] {{ color: {t.red}; }}
 QLabel#Verdict[verdict="none"] {{ color: {t.muted}; }}
-QLabel#Location {{ color: {t.green}; border: 1px solid {t.seam}; border-radius: 3px; padding: 2px 8px; }}
+QPushButton#Location {{ color: {t.green}; background: transparent; border: 1px solid {t.seam}; border-radius: 3px; padding: 2px 8px; min-height: 0; }}
+QPushButton#Location[remote="true"] {{ color: {t.amber}; }}
+QPushButton#Location:hover {{ border-color: {t.muted}; }}
 
 QPushButton, QToolButton {{
   background: transparent; color: {t.text}; border: 1px solid {t.seam}; border-radius: 3px;
@@ -174,6 +176,10 @@ QTableView::indicator:checked, QCheckBox::indicator:checked {{
   background: {t.blue}; border-color: {t.blue}; image: url({_tick_file(t)});
 }}
 QTableView::indicator:hover, QCheckBox::indicator:hover {{ border-color: {t.text}; }}
+QRadioButton {{ color: {t.text}; spacing: 8px; }}
+QRadioButton::indicator {{ width: 12px; height: 12px; border: 1px solid {t.muted}; border-radius: 7px; background: transparent; }}
+QRadioButton::indicator:checked {{ border-color: {t.blue}; background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 {t.blue}, stop:0.5 {t.blue}, stop:0.6 transparent); }}
+QRadioButton::indicator:hover {{ border-color: {t.text}; }}
 QMenuBar {{ background: transparent; color: {t.muted}; spacing: 0; }}
 QMenuBar::item {{ padding: 4px 8px; border-radius: 3px; }}
 QMenuBar::item:selected, QMenuBar::item:pressed {{ background: {t.elevated}; color: {t.text}; }}

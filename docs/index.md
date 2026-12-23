@@ -19,12 +19,13 @@ optionally send jobs to a self-hosted or commercial processing server.
 | M2 | Job runner, local provider, HTML reports | done: [jobs](reference/jobs.md), [report](usage/verify.md#html-report) |
 | M3 | Desktop vertical slice | done: [desktop app](usage/desktop.md) |
 | M4 | Release hardening: version, SBOM + license gate, notices, traceability | done on Windows: [release checks](build.md#release-checks), [trace matrix](reference/trace.md); Linux build not yet run |
-| M5 | Minimal remote backend (FastAPI) | next |
+| M5 | Minimal remote backend (FastAPI) | done: [remote processing](usage/remote.md) |
 
 ## Where to read next
 
 - [Getting started](getting-started.md): set up, run, test.
 - [Verify a segmentation](usage/verify.md): the CLI, with a runnable demo.
 - [Review cases in the desktop app](usage/desktop.md): the workstation and its shortcuts.
+- [Remote processing](usage/remote.md): run a server, connect to it, and what is sent.
 - [Architecture overview](architecture/overview.md): the one-page picture.
 - [Build & release](build.md): Nuitka builds, smoke tests and release checks.

@@ -135,7 +135,9 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("mivt")
     tokens = theme.DAYLIGHT if args.light else theme.GRAPHITE
     theme.apply(app, tokens)
-    win = MainWindow(tokens)
+    from mivt_desktop.remote_ui import Location
+
+    win = MainWindow(tokens, Location() if args.smoke_test else None)
     win.show()
     if args.smoke_test:
         run_smoke_test(app, win, args.out)

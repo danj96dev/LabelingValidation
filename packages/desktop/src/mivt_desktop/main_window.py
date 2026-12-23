@@ -35,6 +35,7 @@ from mivt_desktop import data as D
 from mivt_desktop import theme
 from mivt_desktop.jobs import Job, VerifyService
 from mivt_desktop.panels import CaseQueue, Inspector
+from mivt_desktop.remote_ui import Location, LocationDialog, ask_transfer
 from mivt_desktop.ruler import OverviewRuler
 from mivt_desktop.viewers import SliceView, SurfaceView, build_surfaces, overlay_lut, to_vtk
 
@@ -78,7 +79,7 @@ class _LoadTask(QRunnable):
 class MainWindow(QMainWindow):
     caseShown = Signal(str)
 
-    def __init__(self, tokens: theme.Tokens = theme.GRAPHITE):
+    def __init__(self, tokens: theme.Tokens = theme.GRAPHITE, location: Location | None = None):
         super().__init__()
         self.t = tokens
         self.setWindowTitle("mivt")
@@ -100,7 +101,9 @@ class MainWindow(QMainWindow):
         self.active_axis = 2
         self.finding_cursor = -1
         self.pool = QThreadPool.globalInstance()
-        self.jobs = VerifyService(self)
+        self.loc = location or Location.load()  # the smoke test passes Location(): local
+        self._session_transfer = None  # "don't ask again until I quit", per server
+        self.jobs = VerifyService(self, provider=self._make_provider(self.loc))
         self.jobs.started.connect(self._job_started)
         self.jobs.finished.connect(self._job_finished)
         self.jobs.failed.connect(self._job_failed)
@@ -236,11 +239,12 @@ class MainWindow(QMainWindow):
         for b in (self.btn_verify, self.btn_all, self.btn_cancel):
             h.addWidget(b)
         h.addSpacing(12)
-        self.location = QLabel("Local")
+        self.location = QPushButton()
         self.location.setObjectName("Location")
-        self.location.setToolTip("Processing runs on this computer. No data leaves it.")
         self.location.setFixedHeight(22)
+        self.location.clicked.connect(self.choose_location)
         h.addWidget(self.location, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._show_location()
         self._refresh_icons()
         return bar
 
@@ -383,6 +387,7 @@ class MainWindow(QMainWindow):
         act(m, "Verify case", self.verify_current, ["V"])
         act(m, "Verify all cases", self.verify_all, ["Shift+V"])
         act(m, "Cancel", self.jobs.cancel, ["Esc"])
+        act(m, "Processing location…", self.choose_location)
         m.addSeparator()
         act(m, "Open report", self.open_report, ["Ctrl+R"])
         act(m, "Export report…", self.export_report, ["Ctrl+E"])
@@ -770,14 +775,64 @@ class MainWindow(QMainWindow):
         self._submit(self.cases)
 
     def _submit(self, refs: list[D.CaseRef]):
+        jobs = [self._job_for(r) for r in refs]
+        transfer = None
+        if self.jobs.remote:
+            files = [Path(p) for j in jobs
+                     for p in (j.prediction, j.image, j.reference, j.profile) if p]
+            transfer = self._session_transfer or ask_transfer(self, self.loc.url, files)
+            if transfer is None:
+                self.statusBar().showMessage("Nothing sent.", 4000)
+                return
+            if transfer.paths is None:
+                self._session_transfer = transfer
         for ref in refs:
             row = self.cases.index(ref)
             self.queue.set_state(row, "queued")
             self._job_t0[ref.id] = time.perf_counter()
             self.results.pop(ref.id, None)
-        self.jobs.submit([self._job_for(r) for r in refs])
-        self.btn_cancel.setEnabled(True)
+        self.jobs.submit(jobs, transfer=transfer)
+        self.btn_cancel.setEnabled(self.jobs.busy)
         self.progress.setVisible(True)
+        self._refresh_inspector()
+
+    # ============================================================== processing location
+    @staticmethod
+    def _make_provider(loc: Location):
+        if loc.kind == "remote":
+            from mivt_core.remote import RemoteProvider
+
+            return RemoteProvider(loc.url, loc.token)
+        from mivt_core.providers import LocalProvider
+
+        return LocalProvider()
+
+    def _show_location(self):
+        if self.loc.kind == "remote":
+            self.location.setText(f"Remote · {self.loc.host}")
+            self.location.setProperty("remote", True)
+            self.location.setToolTip(f"Verification runs on {self.loc.url}. Files are sent "
+                                     "only after you agree. Click to change.")
+        else:
+            self.location.setText("Local")
+            self.location.setProperty("remote", False)
+            self.location.setToolTip("Verification runs on this computer. No data leaves "
+                                     "it. Click to change.")
+        self.location.style().unpolish(self.location)
+        self.location.style().polish(self.location)
+
+    def choose_location(self):
+        if self.jobs.busy:
+            self.statusBar().showMessage("Wait for running jobs, or cancel them, first.", 4000)
+            return
+        d = LocationDialog(self.loc, self)
+        if d.exec() != LocationDialog.DialogCode.Accepted:
+            return
+        self.loc = d.location()
+        self.loc.save()
+        self._session_transfer = None
+        self.jobs.set_provider(self._make_provider(self.loc))
+        self._show_location()
         self._refresh_inspector()
 
     def _row(self, case_id: str) -> int:

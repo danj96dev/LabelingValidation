@@ -32,8 +32,32 @@ def _cmd_verify(args) -> int:
 
     req = verify_request(args.prediction, image=args.image, reference=args.reference,
                          profile=args.profile)
-    with LocalProvider(inline=args.inline) as provider:
-        job = provider.submit(req)
+    transfer = None
+    if args.remote:
+        import os
+
+        from mivt_core.remote import RemoteProvider, TransferAuthorization
+
+        token = os.environ.get("MIVT_TOKEN", "")
+        if not token:
+            print("error: set MIVT_TOKEN to the server's bearer token", file=sys.stderr)
+            return 2
+        if not args.allow_upload:
+            names = ", ".join(Path(r.path).name for r in req.inputs.values())
+            print(f"error: this sends {names} to {args.remote}. "
+                  "Add --allow-upload to agree.", file=sys.stderr)
+            return 2
+        provider = RemoteProvider(args.remote, token)
+        transfer = TransferAuthorization.for_files(provider.url,
+                                                   [r.path for r in req.inputs.values()])
+    else:
+        provider = LocalProvider(inline=args.inline)
+    with provider:
+        try:
+            job = provider.submit(req, transfer=transfer)
+        except (ConnectionError, PermissionError, RuntimeError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         res = provider.result(job)
         logs = provider.logs(job)
     if res.state != "succeeded":
@@ -132,6 +156,10 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--json", action="store_true", help="print result JSON instead of a summary")
     v.add_argument("--inline", action="store_true",
                    help="run in this process instead of a worker process (debugging)")
+    v.add_argument("--remote", metavar="URL",
+                   help="run on a mivt server (token in MIVT_TOKEN); needs --allow-upload")
+    v.add_argument("--allow-upload", action="store_true",
+                   help="agree to send the input files to the --remote server")
     v.add_argument("-v", "--verbose", action="store_true", help="print worker logs on failure")
     v.set_defaults(fn=_cmd_verify)
 

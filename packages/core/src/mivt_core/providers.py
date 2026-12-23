@@ -1,5 +1,8 @@
 """Processing providers. The API is synchronous and thread-safe; callers poll or block.
 
+`JobBook` holds what every provider shares: job records, the event log, waiting. Providers add
+how jobs run. RemoteProvider (mivt_core.remote) is the other implementation.
+
 LocalProvider runs jobs one at a time in a persistent spawned worker process (imports are
 paid once). Cancelling the running job terminates that process; the next job starts a new
 one. Nothing is retried automatically, and there is no fallback to any other provider.
@@ -27,7 +30,8 @@ class ProcessingProvider(Protocol):
     name: str
 
     def capabilities(self) -> list[J.OperationDescriptor]: ...
-    def submit(self, req: JobRequest, *, idempotency_key: str | None = None) -> str: ...
+    def submit(self, req: JobRequest, *, idempotency_key: str | None = None,
+               transfer=None) -> str: ...
     def status(self, job_id: str) -> JobStatus: ...
     def poll(self, job_id: str, since: int = 0) -> list[JobEvent]: ...
     def events(self, job_id: str, since: int = 0) -> Iterator[JobEvent]: ...
@@ -45,51 +49,31 @@ class _Record:
     logs: list[str] = field(default_factory=list)
     payload: dict | None = None
     cancel_flag: bool = False
+    extra: dict = field(default_factory=dict)  # provider-specific state
 
 
-class LocalProvider:
-    name = "local"
+class JobBook:
+    """Job records and events shared by providers. Methods named _x need the lock held."""
 
-    def __init__(self, inline: bool = False):
-        self.inline = inline
+    name: str
+
+    def __init__(self):
         self._lock = threading.Condition()
         self._jobs: dict[str, _Record] = {}
         self._keys: dict[str, str] = {}
-        self._pending: deque[str] = deque()
-        self._running: str | None = None
         self._seq = itertools.count(1)
-        self._ctx = mp.get_context("spawn")
-        self._proc = None
-        self._in = self._out = None
-        self._closed = False
-        self._thread = threading.Thread(target=self._loop, name="mivt-local-provider",
-                                        daemon=True)
-        self._thread.start()
 
-    # --- API -------------------------------------------------------------------------------
-    def capabilities(self) -> list[J.OperationDescriptor]:
-        return J.operations()
-
-    @property
-    def worker_pid(self) -> int | None:
-        """PID of the current worker process (None inline or before the first job)."""
-        with self._lock:
-            return self._proc.pid if self._proc is not None else None
-
-    def submit(self, req: JobRequest, *, idempotency_key: str | None = None) -> str:
-        J.validate(req)  # bad requests fail here, synchronously, and never become jobs
-        with self._lock:
-            if idempotency_key and idempotency_key in self._keys:
-                return self._keys[idempotency_key]
-            job_id = uuid.uuid4().hex[:12]
-            self._jobs[job_id] = _Record(req, JobStatus(job_id=job_id, operation=req.operation,
-                                                        state="queued", submitted_at=J.now()))
-            self._event(job_id, "state", state="queued")
-            if idempotency_key:
-                self._keys[idempotency_key] = job_id
-            self._pending.append(job_id)
-            self._lock.notify_all()
-        return job_id
+    def _new_job(self, req: JobRequest, idempotency_key: str | None) -> tuple[str, bool]:
+        """(job id, created). An idempotency key seen before returns the existing job."""
+        if idempotency_key and idempotency_key in self._keys:
+            return self._keys[idempotency_key], False
+        job_id = uuid.uuid4().hex[:12]
+        self._jobs[job_id] = _Record(req, JobStatus(job_id=job_id, operation=req.operation,
+                                                    state="queued", submitted_at=J.now()))
+        self._event(job_id, "state", state="queued")
+        if idempotency_key:
+            self._keys[idempotency_key] = job_id
+        return job_id, True
 
     def status(self, job_id: str) -> JobStatus:
         with self._lock:
@@ -115,23 +99,6 @@ class LocalProvider:
                 return
             since = new[-1].seq
 
-    def cancel(self, job_id: str) -> None:
-        with self._lock:
-            rec = self._rec(job_id)
-            state = rec.status.state
-            if state in J.TERMINAL:
-                return
-            if state == "queued":
-                self._pending.remove(job_id)
-                self._finish(job_id, "cancelled")
-            elif self.inline:
-                rec.cancel_flag = True   # the job stops at its next progress report
-            else:
-                self._stop_worker()
-                self._running = None
-                self._finish(job_id, "cancelled")
-            self._lock.notify_all()
-
     def result(self, job_id: str, timeout: float | None = None) -> JobResult:
         with self._lock:
             ok = self._lock.wait_for(
@@ -146,26 +113,15 @@ class LocalProvider:
         with self._lock:
             return "\n".join(self._rec(job_id).logs)
 
-    def close(self) -> None:
-        with self._lock:
-            self._closed = True
-            for job_id in list(self._pending):
-                self._finish(job_id, "cancelled")
-            self._pending.clear()
-            if self._running:
-                self._finish(self._running, "cancelled")
-                self._running = None
-            self._stop_worker()
-            self._lock.notify_all()
-        self._thread.join(timeout=2)
-
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
         self.close()
 
-    # --- internals (call with the lock held) -----------------------------------------------
+    def close(self) -> None:  # pragma: no cover - overridden
+        pass
+
     def _rec(self, job_id: str) -> _Record:
         try:
             return self._jobs[job_id]
@@ -188,13 +144,85 @@ class LocalProvider:
         rec.status.error = error
         rec.payload = payload
         self._event(job_id, "state", state=state, message=error or "")
+        self._lock.notify_all()
 
     def _start(self, job_id):
         rec = self._jobs[job_id]
         rec.status.state = "running"
         rec.status.started_at = J.now()
         self._event(job_id, "state", state="running")
+        self._lock.notify_all()
 
+
+class LocalProvider(JobBook):
+    """`name` goes into result provenance; a server running jobs uses "remote:<server id>"."""
+
+    def __init__(self, inline: bool = False, name: str = "local"):
+        super().__init__()
+        self.name = name
+        self.inline = inline
+        self._pending: deque[str] = deque()
+        self._running: str | None = None
+        self._ctx = mp.get_context("spawn")
+        self._proc = None
+        self._in = self._out = None
+        self._closed = False
+        self._thread = threading.Thread(target=self._loop, name="mivt-local-provider",
+                                        daemon=True)
+        self._thread.start()
+
+    # --- API -------------------------------------------------------------------------------
+    def capabilities(self) -> list[J.OperationDescriptor]:
+        return J.operations()
+
+    @property
+    def worker_pid(self) -> int | None:
+        """PID of the current worker process (None inline or before the first job)."""
+        with self._lock:
+            return self._proc.pid if self._proc is not None else None
+
+    def submit(self, req: JobRequest, *, idempotency_key: str | None = None,
+               transfer=None) -> str:
+        """`transfer` is accepted for interface parity and ignored: nothing leaves the machine."""
+        J.validate(req)  # bad requests fail here, synchronously, and never become jobs
+        with self._lock:
+            job_id, created = self._new_job(req, idempotency_key)
+            if created:
+                self._pending.append(job_id)
+                self._lock.notify_all()
+        return job_id
+
+    def cancel(self, job_id: str) -> None:
+        with self._lock:
+            rec = self._rec(job_id)
+            state = rec.status.state
+            if state in J.TERMINAL:
+                return
+            if state == "queued":
+                self._pending.remove(job_id)
+                self._finish(job_id, "cancelled")
+            elif self.inline:
+                rec.cancel_flag = True   # the job stops at its next progress report
+            else:
+                self._stop_worker()
+                self._running = None
+                self._finish(job_id, "cancelled")
+            self._lock.notify_all()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            for job_id in list(self._pending):
+                self._finish(job_id, "cancelled")
+            self._pending.clear()
+            if self._running:
+                self._finish(self._running, "cancelled")
+                self._running = None
+            self._stop_worker()
+            self._lock.notify_all()
+        self._thread.join(timeout=2)
+
+    # --- internals (call with the lock held) -----------------------------------------------
     def _stop_worker(self):
         if self._proc is not None:
             self._proc.terminate()

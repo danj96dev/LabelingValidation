@@ -83,6 +83,10 @@ OpenBLAS copies (NumPy and SciPy each ship one, ~20 MB each).
     VTK import is not reached from `mivt_desktop.viewers` or `mivt_desktop.data`. Import it there, or add
     that module to `vtk_modules()`.
 
+The server (`packages/server`) is not part of this build. Run it from source with `uv run mivt-server` on the
+processing machine (see [remote processing](usage/remote.md)). Only the client (`mivt_core.remote`, standard
+library only) ships in the desktop build.
+
 ## Release checks
 
 Run all of these on a clean checkout before handing a build to anyone. None needs CI or a paid service.

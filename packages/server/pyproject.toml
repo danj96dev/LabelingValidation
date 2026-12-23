@@ -1,0 +1,20 @@
+[project]
+name = "mivt-server"
+version = "0.1.0"
+description = "Minimal remote processing server (FastAPI). Runs the same core jobs as the desktop."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mivt-core",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+mivt-server = "mivt_server.__main__:main"
+
+[tool.uv.sources]
+mivt-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

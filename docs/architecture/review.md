@@ -288,6 +288,19 @@ Each milestone ends with something runnable. Estimates assume one engineer.
 | **M4** | **Release hardening** | CI builds for Windows and Linux (build Linux on the oldest supported distro baseline), clean-system smoke tests in CI, version metadata, SBOM + license allow-list gate + bundled notices (including LGPL relinking note), trace matrix generated from tests. | 1 wk |
 | **M5** | **Minimal remote** *(only after M4 is green)* | FastAPI server reusing `core.jobs`; blob PUT with hash verification; jobs with idempotency keys; SSE events; static bearer-token auth (TLS via reverse proxy); `RemoteProvider`; explicit transfer-consent dialog; equivalence test suite. | 1.5 wk |
 
+**Where the build differs from this plan** (as of M5):
+
+- **CI is disabled** to avoid paid Actions minutes. M4's checks run locally instead (see
+  [release checks](../build.md#release-checks)). As a result, **the Linux build has never run**: M0 and M4 are
+  done on Windows only.
+- **M5 started before M4 was green on Linux.** Windows was green.
+- **Consent is stricter than 2.9:** `RemoteProvider.submit` needs a `TransferAuthorization` covering every input
+  of every remote job, not only those whose blobs would be uploaded. Hashing can then happen off the UI thread, and
+  the rule is easier to state.
+- **The server keeps jobs in memory.** A restart forgets them, but uploaded blobs stay. Blob retention is manual.
+- **The desktop has no docks:** a fixed layout (queue | four views | inspector) replaced the docks of M3, for
+  speed of case stepping. See `DESIGN.md`.
+
 **Explicitly deferred:** DICOM UI (the loader path exists in SimpleITK, but no series browser yet), inference of any kind,
 mesh repair/processing beyond extraction and stats, multi-case dataset audit UI (the CLI can loop over cases),
 PDF reports, auto provider recommendation, chunked/resumable uploads, multi-tenant hosting, licensing/payments,

@@ -133,3 +133,35 @@ text = "Only components allowed by the license policy ship; anything unattribute
 [REL-3]
 area = "Release"
 text = "The single executable runs every CLI command headless and everything else as the desktop app."
+
+[REM-1]
+area = "Remote"
+text = "A job run on a server gives the same result as the same job run locally, apart from provider, environment and timestamps."
+
+[REM-2]
+area = "Remote"
+text = "No file is sent to a server without an authorization for that server covering every input; only file names, never local folders, are sent."
+
+[REM-3]
+area = "Remote"
+text = "Every server endpoint except health requires the bearer token."
+
+[REM-4]
+area = "Remote"
+text = "Uploaded data is verified against its sha256; data the server already holds is not sent again."
+
+[REM-5]
+area = "Remote"
+text = "Job submission requires an idempotency key; reusing a key returns the same job, and reusing it with a different request is refused. Unknown inputs and file types are refused."
+
+[REM-6]
+area = "Remote"
+text = "A remote job can be cancelled from the client."
+
+[REM-7]
+area = "Remote"
+text = "When the server cannot be reached the submission fails; it never falls back to local processing."
+
+[UI-2]
+area = "Desktop"
+text = "The desktop shows where processing runs, and before anything is sent to a server it lists the files and destination and asks; declining sends nothing."

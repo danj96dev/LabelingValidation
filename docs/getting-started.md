@@ -27,6 +27,7 @@ uv run python -m mivt_desktop --smoke-test    # self-test, writes smoke-out/smok
 uv run mivt demo-data demo/                   # synthetic case with planted defects
 uv run mivt verify demo/prediction.nii.gz --reference demo/reference.nii.gz --profile demo/profile.toml
 uv run mivt selfcheck                         # verify the demo case in a worker subprocess
+MIVT_SERVER_TOKEN=... uv run mivt-server      # remote processing server on 127.0.0.1:8765
 
 uv run pytest                                 # tests
 uv run ruff check .                           # lint
@@ -40,6 +41,7 @@ uv run --group docs zensical serve            # docs at http://localhost:8000
 ```
 packages/core/      mivt_core     processing, no Qt (enforced by import-linter)
 packages/desktop/   mivt_desktop  PySide6 + VTK application
+packages/server/    mivt_server   remote processing server (FastAPI)
 tests/                            pytest suites
 build/nuitka/                     reproducible build script
 docs/                             this site (Zensical)
