@@ -1,0 +1,111 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>mivt label mode: tool rail and inspector</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;overflow:hidden;font:13px/1.35 "Segoe UI",system-ui,sans-serif;color:#E6EDF3;background:#0D1117}
+.mono{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px}
+.mu{color:#8B949E}
+.bar{height:40px;display:flex;align-items:center;gap:10px;padding:0 12px;background:#151A22;border-bottom:1px solid #262C36}
+.seg{display:flex;border:1px solid #262C36;border-radius:3px}.seg span{padding:3px 12px;color:#8B949E}.seg .on{background:#1B212B;color:#E6EDF3}
+.btn{padding:3px 10px;border-radius:3px}
+.pri{background:#79C0FF;color:#0D1117;font-weight:600;padding:4px 12px;border-radius:3px;text-align:center}
+.ghost{border:1px solid #262C36;padding:4px 12px;border-radius:3px;text-align:center}
+.pill{color:#56D364;border:1px solid #262C36;border-radius:3px;padding:1px 8px;font-size:12px}
+.sp{flex:1}
+.main{display:flex;height:838px}
+.q{width:224px;background:#151A22;border-right:1px solid #262C36}
+h2{font-size:10.5px;letter-spacing:.12em;color:#8B949E;font-weight:600;padding:10px 12px 6px;display:flex}
+h2 em{font-style:normal;margin-left:auto;letter-spacing:0}
+.row{display:flex;align-items:center;gap:6px;height:26px;padding:0 12px;font-size:12.5px}
+.row .n{flex:1}.row.cur{background:#1B212B;box-shadow:inset 2px 0 #79C0FF}
+.rail{width:40px;background:#151A22;border-right:1px solid #262C36;display:flex;flex-direction:column;align-items:center;padding-top:6px;gap:2px}
+.ti{width:32px;height:32px;border-radius:3px;display:flex;align-items:center;justify-content:center;position:relative}
+.ti.on{background:#1B212B;box-shadow:inset 2px 0 #79C0FF}
+.ti sub{position:absolute;right:2px;bottom:1px;font:9px Consolas,monospace;color:#8B949E}
+.rd{width:22px;height:1px;background:#262C36;margin:4px 0}
+.views{flex:1;display:grid;grid-template:1fr 1fr/1fr 1fr;gap:1px;background:#262C36}
+.w{background:#06080B;position:relative;overflow:hidden}
+.t{position:absolute;left:10px;top:8px;font:12px Consolas,monospace;color:#8B949E}
+.w.act{outline:1px solid #79C0FF;outline-offset:-1px}
+.ins{width:296px;background:#151A22;border-left:1px solid #262C36;overflow:hidden}
+.sec{border-bottom:1px solid #262C36;padding-bottom:8px}
+.find{margin:0 12px 4px;height:26px;border:1px solid #262C36;border-radius:3px;padding:0 8px;display:flex;align-items:center;color:#8B949E;font-size:12px;background:#0D1117}
+.lab{display:flex;align-items:center;gap:8px;height:24px;padding:0 12px;font-size:12.5px}
+.lab i{width:11px;height:11px;border-radius:2px}.lab .n{flex:1}
+.lab.on{background:#1B212B;box-shadow:inset 3px 0 #B27CE0}
+.kv{display:flex;align-items:center;justify-content:space-between;padding:3px 12px;font-size:12.5px}
+.track{width:120px;height:3px;background:#262C36;position:relative}.track b{position:absolute;left:0;top:0;height:3px;width:34%;background:#79C0FF}
+.mini{display:flex;border:1px solid #262C36;border-radius:3px;font-size:12px}.mini span{padding:1px 8px;color:#8B949E}.mini .on{background:#1B212B;color:#E6EDF3}
+.hist{display:flex;gap:8px;padding:3px 12px;font-size:12px;align-items:baseline}
+.hist .v{width:24px}
+</style></head><body>
+<div class="bar">
+ <b>mivt</b>
+ <div class="seg"><span class="on">Label</span><span>Review</span></div>
+ <span class="mono">abd_ct_014</span><span class="mono mu">14 / 48</span>
+ <span class="btn">‹ Prev</span><span class="btn">Next ›</span>
+ <span class="sp"></span><span class="mono mu">W 400 L 40</span><span class="pill">● Local</span>
+</div>
+<div class="main">
+ <div class="q">
+  <h2>CASES <em>48</em></h2>
+  <div class="row"><span class="n mono">abd_ct_011</span><span style="color:#56D364">✓</span></div>
+  <div class="row"><span class="n mono">abd_ct_012</span><span style="color:#56D364">✓</span></div>
+  <div class="row"><span class="n mono">abd_ct_013</span><span style="color:#79C0FF">◆</span></div>
+  <div class="row cur"><span class="n mono">abd_ct_014</span><span style="color:#E3B341">▲</span></div>
+  <div class="row"><span class="n mono">abd_ct_015</span><span>◐</span></div>
+  <div class="row"><span class="n mono">abd_ct_016</span><span class="mu">○</span></div>
+  <div class="row"><span class="n mono">abd_ct_017</span><span class="mu">○</span></div>
+  <div class="row"><span class="n mono">abd_ct_018</span><span class="mu">○</span></div>
+  <div style="padding:10px 12px;font-size:11.5px;color:#8B949E;line-height:1.7">✓ accepted 12 · ◆ submitted 5<br>▲ needs fix 3 · ◐ in progress 4<br>○ unlabeled 24</div>
+ </div>
+ <div class="rail">
+  <div class="ti on"><svg width="16" height="16"><circle cx="8" cy="8" r="5" fill="#79C0FF"/></svg><sub>B</sub></div>
+  <div class="ti"><svg width="16" height="16"><rect x="3" y="5" width="10" height="7" fill="none" stroke="#E6EDF3"/></svg><sub>E</sub></div>
+  <div class="ti"><svg width="16" height="16"><path d="M3 9l5-6 5 6-5 5z" fill="#E6EDF3"/></svg><sub>F</sub></div>
+  <div class="ti"><svg width="16" height="16"><path d="M3 12l2-8 8 1 1 7z" fill="none" stroke="#E6EDF3"/></svg><sub>P</sub></div>
+  <div class="rd"></div>
+  <div class="ti"><svg width="16" height="16"><circle cx="8" cy="8" r="5" fill="none" stroke="#E6EDF3"/><path d="M8 3v10" stroke="#E6EDF3"/></svg><sub>T</sub></div>
+  <div class="ti"><svg width="16" height="16"><circle cx="8" cy="8" r="2" fill="#E6EDF3"/><circle cx="8" cy="8" r="6" fill="none" stroke="#E6EDF3" stroke-dasharray="2 2"/></svg><sub>G</sub></div>
+  <div class="ti"><svg width="16" height="16"><path d="M3 4h10M3 12h10M8 4v8" stroke="#E6EDF3"/></svg><sub>I</sub></div>
+  <div class="rd"></div>
+  <div class="ti"><svg width="16" height="16"><rect x="3" y="3" width="10" height="10" fill="none" stroke="#E6EDF3" stroke-dasharray="2 2"/></svg><sub>X</sub></div>
+  <div class="ti"><svg width="16" height="16"><path d="M8 3v10M3 8h10" stroke="#E6EDF3"/></svg><sub>.</sub></div>
+ </div>
+ <div class="views">
+  <div class="w act"><span class="t">Axial 88 / 160</span>
+   <svg width="100%" height="100%" viewBox="0 0 440 418"><ellipse cx="220" cy="210" rx="170" ry="140" fill="#2b2f35"/><path d="M110 170 q60-60 130-20 q30 40-10 80 q-80 30-120-60z" fill="#D96FA6" fill-opacity=".45" stroke="#D96FA6"/><path d="M300 150 q40 0 45 40 q-10 30-50 20 z" fill="#4FC3D9" fill-opacity=".45" stroke="#4FC3D9"/><path d="M170 260 q60-20 120 0 q10 12-20 16 q-50 6-100-16z" fill="#B27CE0" fill-opacity=".45" stroke="#B27CE0"/><circle cx="265" cy="262" r="14" fill="none" stroke="#E6EDF3" stroke-width="1.2" stroke-dasharray="3 2"/></svg></div>
+  <div class="w"><span class="t">Sagittal 256</span><svg width="100%" height="100%" viewBox="0 0 440 418"><ellipse cx="220" cy="210" rx="110" ry="160" fill="#2b2f35"/><path d="M160 140 q50-30 90 10 q10 60-40 80 q-50-20-50-90z" fill="#D96FA6" fill-opacity=".45" stroke="#D96FA6"/></svg></div>
+  <div class="w"><span class="t">Coronal 240</span><svg width="100%" height="100%" viewBox="0 0 440 418"><ellipse cx="220" cy="210" rx="170" ry="160" fill="#2b2f35"/><path d="M100 150 q70-50 140 0 q0 70-70 80 q-70-20-70-80z" fill="#D96FA6" fill-opacity=".45" stroke="#D96FA6"/></svg></div>
+  <div class="w"><span class="t">3D</span><svg width="100%" height="100%" viewBox="0 0 440 418"><path d="M120 150 q80-70 160 0 q20 80-80 90 q-90-10-80-90z" fill="#D96FA6" opacity=".8"/><path d="M300 170 q40 0 40 50 q-30 10-40-50z" fill="#4FC3D9" opacity=".8"/><path d="M160 270 q70-10 130 10 q-60 20-130-10z" fill="#B27CE0" opacity=".8"/></svg></div>
+ </div>
+ <div class="ins">
+  <div class="sec"><h2>LABELS <em>28</em></h2>
+   <div class="find">/ Find label…</div>
+   <div class="lab"><span class="mono mu">1</span><i style="background:#D96FA6"></i><span class="n">liver</span><span class="mu">◉</span></div>
+   <div class="lab"><span class="mono mu">2</span><i style="background:#4FC3D9"></i><span class="n">spleen</span><span class="mu">◉</span></div>
+   <div class="lab"><span class="mono mu">3</span><i style="background:#9DB04A"></i><span class="n">kidney_L</span><span>⊘</span></div>
+   <div class="lab"><span class="mono mu">4</span><i style="background:#7E8CE0"></i><span class="n">kidney_R</span><span class="mu">◉</span></div>
+   <div class="lab on"><span class="mono">5</span><i style="background:#B27CE0"></i><span class="n">pancreas</span><span class="mu">◉</span></div>
+   <div class="lab"><span class="mono mu">6</span><i style="background:#E8A33D"></i><span class="n">aorta</span><span class="mu">◉</span></div>
+   <div class="kv mu" style="font-size:12px">+ 22 more in 4 groups</div>
+  </div>
+  <div class="sec"><h2>BRUSH</h2>
+   <div class="kv"><span class="mu">Size</span><span class="track"><b></b></span><span class="mono">14 px</span></div>
+   <div class="kv"><span class="mu">Plane</span><span class="mini"><span class="on">2D</span><span>3D</span></span></div>
+   <div class="kv"><span class="mu">Paint over</span><span>Unlocked labels ▾</span></div>
+  </div>
+  <div class="sec"><h2>REVIEW</h2>
+   <div class="kv"><span style="color:#E3B341;font-weight:600;font-size:14px">▲ Needs fix</span><span class="mu" style="font-size:11.5px">reviewer · 13:58</span></div>
+   <div style="padding:2px 12px 6px;font-size:12.5px;line-height:1.45">Pancreas tail under-segmented, slices 86–91. <span class="mono" style="color:#79C0FF">→ 88</span></div>
+   <div style="display:flex;gap:8px;padding:0 12px"><span class="ghost" style="flex:1">Comment</span><span class="pri" style="flex:1">Resubmit</span></div>
+  </div>
+  <div><h2>HISTORY</h2>
+   <div class="hist"><span class="v mono">v7</span><span style="flex:1">You · grow pancreas</span><span class="mono mu">14:32</span></div>
+   <div class="hist"><span class="v mono">v6</span><span style="flex:1">Reviewer · needs fix</span><span class="mono mu">13:58</span></div>
+   <div class="hist"><span class="v mono mu">v5</span><span style="flex:1" class="mu">You · submitted</span><span class="mono mu">11:20</span></div>
+  </div>
+ </div>
+</div>
+<div style="height:22px;background:#151A22;border-top:1px solid #262C36;display:flex;align-items:center;gap:16px;padding:0 12px;font-size:11.5px;color:#8B949E"><span class="mono">x 212 y 301 z 88 · HU 41</span><span>pancreas · 38 412 voxels</span></div>
+</body></html>

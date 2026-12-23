@@ -1,0 +1,207 @@
+# Labeling plan
+
+**Status:** accepted 2026-12-23 ([ADR 0003](../decisions/0003-labeling-and-general-images.md)). This page is the
+working plan for turning mivt from a verification tool into a **labeling and verification** tool for medical images in
+general. It spans many sessions: update the [status table](#status) at the end of each one.
+
+## Why
+
+Teams that need verification usually also need labels. Most of them first have to create or fix training data, and
+"we only check labels" is a hard sell to a team that has none yet. What mivt can offer that plain labeling tools
+can't: every label is verifiable against explicit rules, every edit is traceable, and label quality is measured with
+the same metrics used to judge models.
+
+**The loop the product is built around:**
+
+```mermaid
+flowchart LR
+  I[Images] --> P[Pre-label<br/>model or import]
+  I --> D[Draw from scratch]
+  P --> E[Correct]
+  D --> E
+  E --> V[Verify<br/>profile rules]
+  V -- findings --> E
+  V --> R[Review decision<br/>accept / needs fix]
+  R -- needs fix --> E
+  R --> X[Export<br/>versioned, with provenance]
+```
+
+## Scope
+
+### In scope
+
+| Area | What |
+|---|---|
+| Image kinds | 3D volumes (CT, MRI, PET), 2D greyscale (X-ray, ultrasound frames, mammography), 2D colour (dermatology, fundus, endoscopy frames), multi-frame 2D as a stack (cine, video, later) |
+| Formats in | NIfTI, NRRD, MHA, DICOM (single files and series), PNG, JPEG, TIFF |
+| Formats out | NIfTI and NRRD masks, DICOM SEG, PNG masks (2D), COCO JSON (2D boxes and polygons), CSV (tags, review state) |
+| Annotation types | label masks (primary), bounding boxes, points/landmarks, polygons and polylines, classification tags per case or per object |
+| Mask tools | brush, eraser, fill, polygon fill, threshold-limited brush, region growing, interpolation between slices, island removal, relabel/merge, undo/redo |
+| Assistance | model pre-labels as a job (local or on a server), then interactive click-to-segment (separate decision, see [ADR 0002](../decisions/0002-optional-torch.md)) |
+| Workflow | review states, comments, versions with author and history, inter-annotator agreement, later assignment and consensus through the server |
+| Verification | everything that exists today, extended to 2D, colour images and non-mask annotations |
+
+### Out of scope (until decided otherwise)
+
+- **Whole-slide pathology** (gigapixel, pyramidal, tiled). It needs a tiled viewer and a different annotation scale.
+  It is a separate track ([L9](#milestones)), evaluated after the rest.
+- **Diagnosis or clinical decisions.** The tool stays research and engineering only: it labels training and test data
+  and checks segmentation quality.
+- **Training models.** mivt runs models (pre-labels) but does not train them.
+- **Hosted multi-tenant SaaS.** The server stays self-hostable, one organization per server.
+
+## Architecture
+
+The existing rules stay: no Qt in `mivt_core`, algorithms don't know where they run, no silent upload, provenance on
+everything. Labeling adds the following.
+
+### 1. Image model: from "3D scalar volume" to a general image
+
+`mivt_core.io` loads everything into one `ImageInfo` description:
+
+| Field | Values |
+|---|---|
+| `dims` | 2 or 3 (a 2D image is handled internally as a one-slice volume, so metrics and tools share code) |
+| `components` | 1 (greyscale) or 3/4 (RGB/RGBA, display only; masks are always scalar) |
+| `frames` | 1, or N for multi-frame 2D (cine, video), treated like slices |
+| `spacing_known` | false for PNG/JPEG and many photos: distances are then reported **in pixels, never in mm**, and the report says so |
+| `orientation` | LPS for medical formats; "image" (row/column) for photos |
+
+The desktop picks a layout from this: four views for 3D, one large view (with a thumbnail strip for frames) for 2D.
+
+### 2. Project and annotation store
+
+A **project** is a folder the app owns next to the data. It never modifies source files:
+
+```
+my-project/
+  mivt-project.toml          # label schema, annotation types, profile, image sources (paths or globs)
+  annotations/
+    <case-id>/
+      history.jsonl          # one line per version: id, parent, author, time, tool, sha256, note
+      v0003.seg.nii.gz       # mask versions (or .seg.png for 2D)
+      v0003.objects.json     # boxes, points, polygons, tags (in image or LPS coordinates)
+  reviews.jsonl              # review decisions and comments, append-only
+```
+
+- The **label schema** (id, name, colour, allowed annotation types, required yes/no) replaces the profile's label
+  map. Profiles keep the thresholds.
+- **Saving creates a new version.** Nothing is overwritten, every version records who made it, when, with which tools
+  and from which parent, and any two versions can be compared with the verification metrics. That comparison is
+  the change review, and between two annotators it is inter-annotator agreement.
+- Append-only logs and plain files keep the store diffable, offline and friendly to version control. A server-backed
+  store (L8) implements the same interface.
+- Existing verification datasets (`image` + `prediction` + `reference` per folder) open as before. A prediction can be
+  promoted to the starting version of an annotation.
+
+### 3. Editing
+
+- **Interactive state lives in the desktop process.** A stroke changes a NumPy label array in place and marks only the
+  touched region of the VTK image as modified. A 512×512×400 volume has to edit without visible lag.
+- **Undo** records the bounding box of each operation together with the old values, so memory stays proportional to the
+  edit, not to the volume.
+- **Algorithms are pure functions in `mivt_core.labelops`** (interpolation, region growing, island removal,
+  relabelling), testable and usable from the CLI and the server. Heavy ones run as jobs. A new import contract keeps
+  `labelops` free of Qt and of jobs.
+- **Rules:** editing applies only to the active label. Overwriting other labels is optional and off by default. Labels can be
+  locked.
+
+### 4. Assistance
+
+- **Pre-labels** are an operation (`segmentation.predict`) behind the existing `ProcessingProvider`: local ONNX, or a
+  GPU server. The model id and version go into the version history. Consent rules for remote are unchanged.
+- **Interactive tools** (click-to-segment) need low latency, so they run locally. They depend on deciding ADR 0002
+  (torch packaging), possibly with ONNX Runtime as a smaller first step.
+
+### 5. Desktop
+
+- The workspace gains a **Label** mode next to **Review**. Both use the same layout, queue and views. Label mode adds
+  the tool palette, the active label and tool options, and the history. Design options come from Impeccable (see
+  [design](#design)).
+- The queue shows a **review state** per case (unlabeled, in progress, submitted, needs fix, accepted) next to the
+  verdict.
+- **Keyboard-first** stays the rule: tools, brush size, active label, undo, save and next case all have keys.
+
+### 6. Formats and libraries
+
+| Need | Library | License |
+|---|---|---|
+| DICOM read/write | pydicom | MIT |
+| DICOM SEG | highdicom | MIT |
+| Image files (PNG/JPEG/TIFF) | SimpleITK (already bundled); Pillow if needed | Apache-2.0 / MIT-CMU |
+| Slice interpolation, region growing | SimpleITK (`MorphologicalContourInterpolator`, `ConnectedThreshold`) | Apache-2.0 |
+| Model inference (later) | ONNX Runtime, or torch per ADR 0002 | MIT / BSD |
+| Pathology (L9, if ever) | tiffslide or OpenSlide | BSD / LGPL-2.1 |
+
+Every new dependency goes through the [license gate](../build.md#licenses-and-sbom).
+
+## Milestones
+
+Each milestone ends with something usable, tests that map to new requirement ids in `tests/requirements.toml`, docs,
+and an updated walkthrough.
+
+| # | Milestone | Delivers |
+|---|---|---|
+| L0 | Plan and design direction | this page, ADR 0003, PRODUCT.md, Impeccable design options for the Label workspace |
+| L1 | Projects, versions, review states | project file and label schema; annotation store with versions and history; review decisions and comments; review state in the queue; CSV export |
+| L2 | Mask editing (3D) | Label mode; brush, eraser, fill; active label, locking, overwrite rule; undo/redo; save as version; re-verify after edit |
+| L3 | Productive mask tools | interpolation between slices, threshold-limited brush, region growing, island removal, relabel and merge, 3D brush; version comparison view |
+| L4 | General 2D images | `ImageInfo`; single-view layout; colour display; PNG/JPEG/TIFF and 2D DICOM; pixel units without spacing; 2D metrics and reports |
+| L5 | DICOM | series browser, DICOM SEG export and import, RTSTRUCT import, pseudonymised exports |
+| L6 | Object annotations | boxes, points, polygons and polylines, tags; COCO and CSV export; verification for them (IoU, landmark distance, tag agreement) |
+| L7 | Assisted labeling | pre-label job (ONNX locally or a server model); accept and correct flow; decide ADR 0002; click-to-segment |
+| L8 | Team workflow | server-backed project store, assignment, consensus, inter-annotator agreement reports, per-user tokens |
+| L9 | Pathology and video (evaluate) | spike: tiled whole-slide viewer and frame-based video labeling; go or no-go |
+
+L1 to L3 make mivt a credible tool for correcting and labeling volumes. L4 and L6 broaden it to medical images in
+general. L7 and L8 are what larger teams pay for.
+
+## Design
+
+The current design system ("Graphite console", `DESIGN.md` at the repository root) stays. Labeling adds new surfaces: the tool palette and tool options, the active label, the history and versions,
+review decisions, and the 2D single-view layout. Options are generated with the Impeccable skill and recorded under
+`.impeccable/`. The chosen direction gets added to DESIGN.md.
+
+**Chosen 2026-12-23: "Tool rail and inspector".** Three layouts were compared on an Impeccable decision page: a work strip
+under the views, a label column on the left, and a tool rail with a right inspector. The user chose the tool rail:
+case queue, a 40 px tool rail, the views, then an inspector with Labels, Tool options, Review and History. Review mode
+hides the rail and the tool options; nothing else moves. The brief, with the discovery answers, states and open
+decisions, is in `.impeccable/surfaces/label-mode.md`, and the chosen sketch is next to it
+(`label-mode.sketch.html`, open it in a browser).
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| Scope grows into a general viewer ("a 3D Slicer") | Milestones end with usable slices; whole-slide pathology and video stay an evaluation; one annotation model (masks plus objects), not plugins |
+| Editing lag on large volumes | region-only updates and benchmarks with a 512×512×400 volume in L2, before more tools |
+| Lost or overwritten work | versions instead of saving in place, autosave to a recovery file, crash test in L2 |
+| Wrong geometry when saving masks | masks copy the image's geometry exactly; a round-trip test through every writer; the existing orientation tests extend to written files |
+| Pixel units confused with mm | `spacing_known=false` is shown in the UI, results and reports; tests check that no mm value is reported without spacing |
+| Licensing of new dependencies | license gate; prefer MIT/BSD/Apache; LGPL only as dynamically loaded libraries |
+| Product name `mivt` ("verification toolkit") no longer fits | open question below |
+
+## Open questions
+
+1. Which image types do the first customers have? This decides whether L4 (2D) comes before L3.
+2. Is multi-user work (L8) needed by the first customers, or is a shared folder plus version control enough at first?
+3. Pre-labels: which models (customer-supplied ONNX, or our own)? And which server GPUs?
+4. Product name: `mivt` says "verification". Rename before external use?
+5. DICOM de-identification: do exports have to remove patient identifiers (likely yes for sharing training data)?
+
+## Status
+
+Update this table at the end of every session.
+
+| Milestone | State | Notes |
+|---|---|---|
+| L0 | in progress | plan, ADR 0003 and PRODUCT.md written 2026-12-23; layout chosen (tool rail and inspector); brief awaiting confirmation |
+| L1 | not started | |
+| L2 | not started | |
+| L3 | not started | |
+| L4 | not started | |
+| L5 | not started | |
+| L6 | not started | |
+| L7 | not started | |
+| L8 | not started | |
+| L9 | not started | |

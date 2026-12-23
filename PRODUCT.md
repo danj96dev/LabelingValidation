@@ -12,45 +12,60 @@ not in scope now.
 
 ## Users
 
-Primary: **annotators and reviewers** who check segmentation labels case by case. They work mainly visually: they scroll
-through slices, toggle overlays, compare prediction against reference and judge where a label is wrong. They know the
-images and labels well, but they are not necessarily programmers, statisticians or radiologists.
+Primary: **annotators** who create and correct labels on medical images (painting masks slice by slice, fixing model
+pre-labels, placing boxes and landmarks), and **reviewers** who check labels case by case and accept them or send them
+back. Both work mainly visually and for hours at a time: they scroll through slices, toggle overlays, compare versions and
+judge where a label is wrong. They know the images and labels well, but they are not necessarily programmers,
+statisticians or radiologists.
 
-Secondary: ML and QA engineers, who set up verification profiles (thresholds and label maps) and read the metrics and
-result files. They mostly use the CLI (`mivt verify`).
+Secondary: ML and QA engineers and project leads, who set up projects (label schema, profiles, thresholds), run
+pre-labeling models, track progress and export datasets. They use both the app and the CLI.
 
 ## Product Purpose
 
-Verify medical image segmentations reliably and reproducibly. A reviewer opens an image with its predicted mask and,
-optionally, a reference mask. They see exactly where and how the masks disagree, on slices and in 3D, and get a
-pass/fail verdict with specific findings judged against a versioned profile. Success means a reviewer can find and
-understand a segmentation defect quickly, and that the verdict can be traced to exact inputs, rules and software versions.
+Label medical images and prove the labels are right. Annotators create or correct masks and object annotations on 3D
+volumes and 2D images, with model pre-labels where available. Every save is a traceable version. Verification checks
+labels and predictions against explicit, versioned rules and shows exactly where and how they are wrong; reviewers accept
+or return cases. Success means labeling is fast, a defect is found and fixed quickly, and every label and verdict can be
+traced to its inputs, author, tools, rules and software versions.
 
 ## Positioning
 
-- Verification first, not a general viewer or annotation tool. Every verdict comes from explicit, versioned rules
-  (profiles), a written metric specification and full provenance (input hashes, versions).
+- Labeling with verification built in: not a general viewer, and not a labeling tool that cannot say whether a label is
+  right. Every verdict comes from explicit, versioned rules (profiles), a written metric specification and full
+  provenance (input hashes, versions, authors).
+- One lean workstation with two modes (Label and Review) sharing the same case queue and views, rather than a large
+  platform with plugins. See docs/architecture/labeling-plan.md and ADR 0003.
 - Fully useful offline. Remote processing is optional and is never used without the user's explicit authorization.
 
 ## Operating Context
 
 - Office desks with one or two standard monitors in normal lighting, during long review sessions.
-- The main session unit is **one case at a time**: image + prediction (+ reference) + profile, giving a verdict and findings.
-- **Dataset triage** (run many cases, sort by worst, then drill in) comes later. The layout must leave room for it without a
-  redesign.
-- Inputs are NIfTI files (DICOM later). Outputs are `result.json` and, later, HTML reports.
+- The main session unit is **one case at a time** inside a project or dataset: label or correct it, verify it, decide,
+  then step to the next case. Batches of hundreds of cases are normal.
+- Labeling sessions are long and precise: tool switching, brush size, active label and undo must be instant and on the
+  keyboard; the image must stay large.
+- Inputs: 3D volumes (NIfTI, NRRD, MHA, DICOM series) and 2D images (DICOM, PNG, JPEG, TIFF; greyscale or colour, with or
+  without physical spacing). Outputs: versioned masks and object annotations, DICOM SEG, COCO/CSV, `result.json` and
+  HTML reports.
 
 ## Capabilities and Constraints
 
-- M3 scope: open image and masks; axial, sagittal and coronal views with window/level, slice navigation, label overlays and
-  synced crosshair; a 3D surface view with per-label visibility; run verification with progress and cancel; a results
-  table and findings list; light and dark themes; a visible indicator of local versus remote processing.
+- Built (M0–M5): open image and masks; axial, sagittal and coronal views with window/level, slice navigation, label
+  overlays and synced crosshair; a 3D surface view with per-label visibility; verification with progress and cancel;
+  results, findings and HTML reports; light and dark themes; local or remote processing with explicit consent.
+- Planned (L1–L8, see the labeling plan): projects with label schemas and versions; review states and comments; mask
+  tools (brush, eraser, fill, interpolation, region growing, island removal, undo); 2D and colour images with a
+  single-view layout; DICOM and DICOM SEG; boxes, points, polygons and tags; model pre-labels; team workflow.
 - The processing engine (`mivt_core`) has no UI code. Long jobs run in worker subprocesses, and the UI must never freeze.
 - VTK render windows live in the central area, never in floating docks (re-parenting them can lose the GL context).
-- Terminology: *prediction* (the mask under review), *reference* (ground truth), *profile*, *finding*
-  (severity: info, warning or error), *verdict* (pass or fail), *label* (an integer id with a name).
+- Terminology: *prediction* (a model's mask), *reference* (ground truth), *annotation* (a person's labels on a case,
+  saved as *versions*), *label* (an integer id with a name and colour in the *label schema*), *profile* (verification
+  rules), *finding* (severity: info, warning or error), *verdict* (pass or fail), *review state* (unlabeled, in
+  progress, submitted, needs fix, accepted).
 - Intended use: research and engineering QA. **Not for diagnostic use.**
-- Open: the product name (`mivt` is a placeholder) and the remote/provider UI beyond a status indicator.
+- Open: the product name (`mivt` is a placeholder and says "verification"), the first customers' image types, and
+  whether multi-user work is needed early.
 
 ## Evidence on Hand
 

@@ -7,6 +7,7 @@ nav = [
   { "Home" = "index.md" },
   { "Getting started" = "getting-started.md" },
   { "Usage" = [
+      "usage/walkthrough.md",
       "usage/verify.md",
       "usage/desktop.md",
       "usage/remote.md",
@@ -20,12 +21,14 @@ nav = [
   { "Architecture" = [
       "architecture/overview.md",
       "architecture/review.md",
+      "architecture/labeling-plan.md",
   ] },
   { "Build & release" = "build.md" },
   { "Decisions" = [
       "decisions/index.md",
       "decisions/0001-native-stack.md",
       "decisions/0002-optional-torch.md",
+      "decisions/0003-labeling-and-general-images.md",
   ] },
 ]
 

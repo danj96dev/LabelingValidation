@@ -9,6 +9,11 @@ Scope: native desktop app (PySide6 + VTK, distributed with Nuitka), hybrid local
 
 ---
 
+!!! note "Scope extended"
+    Since [ADR 0003](../decisions/0003-labeling-and-general-images.md) (2026-12-23), the product also covers labeling
+    and medical images beyond 3D volumes. This review describes the verification MVP (M0–M5). The
+    [labeling plan](labeling-plan.md) continues from here.
+
 ## 1. Verdict
 
 The revised architecture is sound. Native Qt + VTK is a better fit than a browser-first stack for volumetric viewing and

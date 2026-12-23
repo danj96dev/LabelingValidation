@@ -1,5 +1,7 @@
 # Review cases in the desktop app
 
+For a guided tour with screenshots, see [a review session, step by step](walkthrough.md).
+
 The desktop app is a review station for one dataset at a time. It shows the case queue on the left, four views in the
 middle (axial, sagittal, coronal and 3D) and the inspector on the right.
 
@@ -44,7 +46,7 @@ nearest axes and its views carry an "oblique" badge. Measurements always use the
 | Mode | Key | Shows |
 |---|---|---|
 | Agreement | 1 | Agreement in label colour; **missed** voxels (in the reference only) red, hatched one way; **extra** voxels (in the prediction only) amber, hatched the other way |
-| Outlines | 2 | The prediction filled, the reference as an outline |
+| Outlines | 2 | The prediction's boundary in its label colour, the reference's boundary in white |
 | Labels | 3 | The prediction only, in label colours |
 
 Without a reference, every mode shows the labels.

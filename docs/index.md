@@ -1,14 +1,16 @@
 # mivt
 
-A native desktop workstation for **verifying medical image segmentations**. It runs fully offline and can
-optionally send jobs to a self-hosted or commercial processing server.
+A native desktop workstation for **labeling medical images and verifying the labels**. Verification is built;
+labeling is in development (see [status](#status)). It runs fully offline and can optionally send jobs to a
+self-hosted or commercial processing server.
 
 !!! note "Placeholder name"
     `mivt` (medical imaging verification toolkit) is a working name. Renaming means changing the package
     names under `packages/` and `build/nuitka/build.py`.
 
 !!! warning "Intended use"
-    Research and engineering QA of segmentation outputs. **Not for diagnostic use.**
+    Research and engineering: labeling training and test data, and quality checks of segmentations.
+    **Not for diagnostic use.**
 
 ## Status
 
@@ -21,9 +23,14 @@ optionally send jobs to a self-hosted or commercial processing server.
 | M4 | Release hardening: version, SBOM + license gate, notices, traceability | done on Windows: [release checks](build.md#release-checks), [trace matrix](reference/trace.md); Linux build not yet run |
 | M5 | Minimal remote backend (FastAPI) | done: [remote processing](usage/remote.md) |
 
+Next: **labeling** for medical images in general (milestones L0–L9). See the [labeling plan](architecture/labeling-plan.md)
+and [ADR 0003](decisions/0003-labeling-and-general-images.md). Today the app verifies existing labels but cannot
+edit them yet.
+
 ## Where to read next
 
 - [Getting started](getting-started.md): set up, run, test.
+- [A review session, step by step](usage/walkthrough.md): how the app is used in practice, with screenshots.
 - [Verify a segmentation](usage/verify.md): the CLI, with a runnable demo.
 - [Review cases in the desktop app](usage/desktop.md): the workstation and its shortcuts.
 - [Remote processing](usage/remote.md): run a server, connect to it, and what is sent.

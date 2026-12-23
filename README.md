@@ -4,6 +4,9 @@ A native desktop workstation for **verifying medical image segmentations**: step
 labels, compare against a reference (Dice, HD95, NSD, …), and write a self-contained HTML report. It runs fully
 offline. Optionally, it can send jobs to a self-hosted mivt server, and only after you agree.
 
+**Labeling is in development:** mask editing, 2D and colour images, DICOM, object annotations and model pre-labels.
+See the [labeling plan](docs/architecture/labeling-plan.md).
+
 > Research and engineering QA only. **Not for diagnostic use.** `mivt` is a working name.
 
 ```sh
@@ -17,7 +20,8 @@ uv run mivt verify demo/mivt-demo/case_002/prediction.nii.gz \
 
 Stack: Python 3.12, PySide6 + VTK (desktop), SimpleITK/NumPy/SciPy (core), FastAPI (server), Nuitka standalone
 builds. Docs: `uv run --group docs zensical serve`, or read `docs/` directly, starting with
-[docs/index.md](docs/index.md).
+[docs/index.md](docs/index.md). For how the app is used day to day, see
+[the walkthrough](docs/usage/walkthrough.md).
 
 | Package | Role |
 |---|---|
