@@ -1,12 +1,12 @@
 """Nuitka entry point: one executable for both the GUI and the CLI.
 
-`mivt verify ...`, `mivt demo-data ...` and `mivt selfcheck` run headless (Qt is never imported);
+`mivt verify|report|demo-data|selfcheck ...` and `mivt --version` run headless (no Qt import);
 anything else starts the desktop app.
 """
 
 import sys
 
-CLI_COMMANDS = {"verify", "demo-data", "selfcheck"}
+CLI_COMMANDS = {"verify", "report", "demo-data", "selfcheck", "--version"}
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] in CLI_COMMANDS:

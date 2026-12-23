@@ -29,9 +29,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mivt_core.buildinfo import version_string
 from mivt_core.profile import Profile, load_profile
-from mivt_desktop import __version__, theme
 from mivt_desktop import data as D
+from mivt_desktop import theme
 from mivt_desktop.jobs import Job, VerifyService
 from mivt_desktop.panels import CaseQueue, Inspector
 from mivt_desktop.ruler import OverviewRuler
@@ -847,7 +848,7 @@ class MainWindow(QMainWindow):
 
     def show_about(self):
         QMessageBox.about(self, "About mivt", (
-            f"mivt {__version__}\nSegmentation verification workstation.\n\n"
+            f"mivt {version_string()}\nSegmentation verification workstation.\n\n"
             "Research and engineering QA only. Not for diagnostic use."))
 
     def closeEvent(self, ev):

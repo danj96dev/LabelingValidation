@@ -52,7 +52,10 @@ _RULES = [
 def environment() -> dict[str, str]:
     import pydantic
 
+    from mivt_core.buildinfo import version_string
+
     return {
+        "mivt": version_string(),
         "platform": platform.platform(),
         "machine": platform.machine(),
         "python": sys.version.split()[0],

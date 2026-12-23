@@ -11,7 +11,7 @@ import multiprocessing as mp
 import sys
 from pathlib import Path
 
-from mivt_core import __version__
+from mivt_core.buildinfo import version_string
 
 
 def _cmd_verify(args) -> int:
@@ -117,10 +117,9 @@ def _cmd_selfcheck(_args) -> int:
     return 0 if selfcheck_ok(result) else 1
 
 
-def main(argv: list[str] | None = None) -> int:
-    mp.freeze_support()
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mivt", description=__doc__.splitlines()[0])
-    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--version", action="version", version=f"mivt {version_string()}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     v = sub.add_parser("verify", help="verify a segmentation (optionally against a reference)")
@@ -152,8 +151,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("selfcheck",
                        help="verify the demo case in a subprocess (exit 0 = as expected)")
     s.set_defaults(fn=_cmd_selfcheck)
+    return parser
 
-    args = parser.parse_args(argv)
+
+def main(argv: list[str] | None = None) -> int:
+    mp.freeze_support()
+    args = build_parser().parse_args(argv)
     return args.fn(args)
 
 

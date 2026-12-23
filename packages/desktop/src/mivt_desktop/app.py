@@ -57,11 +57,13 @@ def _grab(win, path: Path) -> int:
 
 
 def run_smoke_test(app: QApplication, win, out: Path) -> None:
+    from mivt_core.buildinfo import build_info
     from mivt_core.phantoms import demo_dataset
 
     out.mkdir(parents=True, exist_ok=True)
-    report: dict = {"version": __version__, "platform": platform.platform(),
-                    "python": sys.version.split()[0], "compiled": "__compiled__" in globals()}
+    report: dict = {"version": __version__, "build": build_info(),
+                    "platform": platform.platform(), "python": sys.version.split()[0],
+                    "compiled": "__compiled__" in globals()}
     try:
         report["libs"] = _library_check()
     except Exception as exc:  # noqa: BLE001

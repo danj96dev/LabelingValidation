@@ -1,28 +1,53 @@
 """Reproducible Nuitka standalone build for the desktop app (Windows and Linux).
 
-Usage:  uv run --group build python build/nuitka/build.py [--jobs N]
+Usage:  uv run --group build python build/nuitka/build.py [--jobs N] [--clean]
 Output: build/out/app.dist/   (run mivt[.exe] --smoke-test to verify)
+        build/out/sbom.cdx.json
+The build fails if the license gate (build/release/sbom.py) fails.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import platform
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build" / "out"
 ENTRY = ROOT / "build" / "nuitka" / "mivt.py"
-VERSION = "0.1.0"
+sys.path.insert(0, str(ROOT / "build" / "release"))
+import sbom  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "build" / "nuitka"))
+import prune  # noqa: E402
+
+VERSION = sbom.project_version()  # single source: mivt_core.__version__
 
 # Never ship these: test suites, dev tools, unused GUI toolkits, optional heavy stacks.
 # Do NOT add "*.testing": scipy/nibabel import numpy.testing at runtime (caught by smoke test).
 NOFOLLOW = [
     "*.tests", "pytest", "_pytest", "tkinter", "matplotlib", "IPython",
     "PyQt5", "PyQt6", "torch", "pydantic.v1", "nuitka", "setuptools", "pip",
+    "rich", "pygments",  # optional pretty-printing in pydantic; only installed for dev tools
+    "vtkmodules.all",  # imports every VTK module; we import the few we use directly
 ]
+
+
+def vtk_modules() -> list[str]:
+    """VTK extension modules the app loads. vtkmodules imports a module's dependencies by name at
+    runtime, which Nuitka cannot see, so ask a real import which ones get loaded."""
+    code = ("import sys, mivt_desktop.viewers, mivt_desktop.data; "
+            "print(*sorted(m for m in sys.modules if m.startswith('vtkmodules.vtk')))")
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
+                         check=True).stdout.split()
+    if not out:
+        raise SystemExit("could not determine the VTK modules to include")
+    return out
 
 
 def nuitka_args(jobs: int | None) -> list[str]:
@@ -42,6 +67,7 @@ def nuitka_args(jobs: int | None) -> list[str]:
         "--include-package=mivt_core",
         "--include-package=mivt_desktop",
         *[f"--nofollow-import-to={m}" for m in NOFOLLOW],
+        *[f"--include-module={m}" for m in vtk_modules()],
     ]
     if sys.platform == "win32":
         # 'attach': no console window for GUI use, but prints when started from a terminal.
@@ -49,6 +75,29 @@ def nuitka_args(jobs: int | None) -> list[str]:
     if jobs:
         args.append(f"--jobs={jobs}")
     return [*args, str(ENTRY)]
+
+
+def git(*args: str) -> str:
+    try:
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True,
+                              check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def build_info() -> dict:
+    """Written next to the executable; read by mivt_core.buildinfo."""
+    return {
+        "version": VERSION,
+        "build": "nuitka-standalone",
+        "commit": git("rev-parse", "HEAD") or "unknown",
+        "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+        "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "platform": platform.platform(),
+        "python": sys.version.split()[0],
+        "nuitka": subprocess.run([sys.executable, "-m", "nuitka", "--version"],
+                                 capture_output=True, text=True).stdout.split("\n")[0].strip(),
+    }
 
 
 def main() -> int:
@@ -67,9 +116,11 @@ def main() -> int:
     if final.exists():
         shutil.rmtree(final)
     dist.rename(final)
-    licenses = final / "licenses"
-    licenses.mkdir(exist_ok=True)
-    shutil.copy(ROOT / "build" / "THIRD_PARTY_NOTICES.md", licenses)
+    n, size = prune.prune(final)
+    print(f"Pruned {n} unreferenced libraries ({size / 2**20:.0f} MB)")
+    (final / "build-info.json").write_text(json.dumps(build_info(), indent=2), encoding="utf-8")
+    if sbom.run(OUT / "compilation-report.xml", final, VERSION, sbom.HERE / "license-policy.toml"):
+        return 1
     print(f"Built: {final}")
     return 0
 

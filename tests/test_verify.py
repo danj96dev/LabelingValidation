@@ -29,6 +29,7 @@ def _run_demo(demo):
                        profile=load_profile(demo["profile"]))
 
 
+@pytest.mark.req("VER-1")
 def test_ver_demo_finds_exactly_the_planted_defect(demo):
     r = _run_demo(demo)
     assert r.verdict == "fail"
@@ -39,6 +40,7 @@ def test_ver_demo_finds_exactly_the_planted_defect(demo):
     assert sphere.dice == pytest.approx(expected, abs=0.01)
 
 
+@pytest.mark.req("VER-2")
 def test_ver_findings_are_localised(demo):
     r = _run_demo(demo)
     frag = next(f for f in r.findings if f.check == "labels.components")
@@ -47,6 +49,7 @@ def test_ver_findings_are_localised(demo):
     assert r.labels[0].comparison.hd_location_mm is not None
 
 
+@pytest.mark.req("VER-3")
 def test_ver_reproducible_apart_from_timestamps(demo):
     def stable(r):
         d = r.model_dump(mode="json")
@@ -57,6 +60,7 @@ def test_ver_reproducible_apart_from_timestamps(demo):
     assert stable(_run_demo(demo)) == stable(_run_demo(demo))
 
 
+@pytest.mark.req("VER-4")
 def test_ver_provenance_identifies_inputs_and_profile(demo):
     p = _run_demo(demo).provenance
     assert [i.role for i in p.inputs] == ["image", "prediction", "reference"]
@@ -65,6 +69,7 @@ def test_ver_provenance_identifies_inputs_and_profile(demo):
     assert p.metric_spec_version == "1" and p.limitations
 
 
+@pytest.mark.req("VER-5")
 def test_ver_threshold_failure_and_undefined_metric(tmp_path, cube):
     empty = np.zeros_like(cube)
     prof = Profile(defaults={"dice_min": 0.5, "hd95_max_mm": 2.0})
@@ -75,6 +80,7 @@ def test_ver_threshold_failure_and_undefined_metric(tmp_path, cube):
     assert "undefined" in next(f.message for f in r.findings if f.check == "compare.hd95_mm")
 
 
+@pytest.mark.req("VER-6")
 def test_ver_label_map_unexpected_and_missing(tmp_path, cube):
     arr = cube * 3  # label 3 only
     prof = Profile(labels={1: {"name": "liver"}})
@@ -83,6 +89,7 @@ def test_ver_label_map_unexpected_and_missing(tmp_path, cube):
     assert {("labels.unexpected", 3), ("labels.missing", 1)} <= checks
 
 
+@pytest.mark.req("VER-6")
 def test_ver_non_integer_mask_rejected(tmp_path, cube):
     img = sitk.GetImageFromArray(cube.astype(np.float32))
     sitk.WriteImage(img, str(tmp_path / "f.nii.gz"))
@@ -90,6 +97,7 @@ def test_ver_non_integer_mask_rejected(tmp_path, cube):
     assert "mask.dtype" in {f.check for f in r.findings}
 
 
+@pytest.mark.req("PRF-1")
 def test_profile_per_label_override():
     prof = Profile(defaults={"dice_min": 0.8, "hd95_max_mm": 3},
                    labels={2: {"name": "x", "dice_min": 0.95}})
@@ -98,12 +106,14 @@ def test_profile_per_label_override():
     assert prof.thresholds_for(1).dice_min == 0.8
 
 
+@pytest.mark.req("PRF-1")
 def test_profile_rejects_unknown_keys(tmp_path):
     (tmp_path / "bad.toml").write_text('schema_version = "1"\ndice_minn = 0.9\n')
     with pytest.raises(ValidationError):
         load_profile(tmp_path / "bad.toml")
 
 
+@pytest.mark.req("CLI-1")
 def test_cli_exit_codes(tmp_path, demo, cube, capsys):
     p = write_mask(tmp_path / "p.nii.gz", cube)
     assert main(["verify", p, "--reference", p]) == 0

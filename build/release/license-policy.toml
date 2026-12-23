@@ -1,0 +1,33 @@
+# License policy for everything shipped in build/out/app.dist.
+# build/release/sbom.py fails the release when a shipped component is not covered here.
+# Changing this file is a release decision: say why in the commit message.
+
+# Permissive licenses (SPDX ids) allowed for any component.
+allowed = [
+  "MIT", "MIT-CMU", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "ISC", "Zlib", "CC0-1.0",
+  "Apache-2.0", "PSF-2.0", "bzip2-1.0.6", "LicenseRef-MSVC-Redistributable",
+]
+
+# Weak copyleft: allowed only for these components, only dynamically linked, never modified.
+# The relinking note in THIRD_PARTY_NOTICES.md explains how a user replaces them.
+[copyleft]
+pyside6-essentials = "LGPL-3.0-only"
+shiboken6 = "LGPL-3.0-only"
+
+# Components whose metadata has no SPDX expression. Each value was read from the component's own
+# license file; re-check it when the component changes license.
+[concluded]
+scipy = "BSD-3-Clause"
+simpleitk = "Apache-2.0"
+tzdata = "Apache-2.0"
+vtk = "BSD-3-Clause"
+
+# Extra license texts to ship with a component (paths relative to this file).
+[license_files]
+pyside6-essentials = ["licenses/LGPL-3.0.txt", "licenses/GPL-3.0.txt"]
+shiboken6 = ["licenses/LGPL-3.0.txt", "licenses/GPL-3.0.txt"]
+
+# License files in wheels that do not apply to us (we use Qt under the LGPL, not commercially).
+[skip_license_files]
+pyside6-essentials = ["LicenseRef-Qt-Commercial.txt"]
+shiboken6 = ["LicenseRef-Qt-Commercial.txt"]

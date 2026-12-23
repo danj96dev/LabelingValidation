@@ -1,0 +1,135 @@
+# Software requirements. Tests reference these ids with @pytest.mark.req("ID"); an unknown id is a
+# collection error. build/release/trace.py renders docs/reference/trace.md from a test run and
+# fails if a requirement has no passing test. Ids are never reused.
+
+[GEO-1]
+area = "Geometry"
+text = "Results do not depend on how a volume is stored: the same segmentation in different orientations gives identical metrics."
+
+[GEO-2]
+area = "Geometry"
+text = "Prediction and reference on different grids (size, spacing, origin or direction) are not compared; an error finding says why."
+
+[GEO-3]
+area = "Geometry"
+text = "Strongly anisotropic voxels produce a warning."
+
+[GEO-4]
+area = "Geometry"
+text = "NIfTI headers are cross-checked with an independent reader; conflicting qform and sform are reported."
+
+[MET-1]
+area = "Metrics"
+text = "Volumes are exact for voxel phantoms and close to analytic values for smooth shapes."
+
+[MET-2]
+area = "Metrics"
+text = "Dice matches the closed-form overlap of offset spheres."
+
+[MET-3]
+area = "Metrics"
+text = "Surface distances (HD, HD95, ASSD) are in millimetres, honour anisotropic spacing, and HD95 ignores small outliers."
+
+[MET-4]
+area = "Metrics"
+text = "Normalized surface distance respects its tolerance."
+
+[MET-5]
+area = "Metrics"
+text = "Empty masks have defined results: both empty is a match; one empty makes distances undefined, and this is reported."
+
+[MET-6]
+area = "Metrics"
+text = "Overlap and distance metrics are symmetric, bounded, perfect for identical masks and invariant to translating both masks."
+
+[MET-7]
+area = "Metrics"
+text = "Surfaces and connected components follow the definitions in the metrics reference (array edges are boundary; 26-connectivity)."
+
+[VER-1]
+area = "Verification"
+text = "Verification finds planted defects and reports nothing else on a clean case."
+
+[VER-2]
+area = "Verification"
+text = "Every finding carries a location."
+
+[VER-3]
+area = "Verification"
+text = "Repeated runs on the same inputs give identical results apart from timestamps."
+
+[VER-4]
+area = "Verification"
+text = "Results record provenance: input file hashes, the profile and its hash, tool and metric versions and the environment."
+
+[VER-5]
+area = "Verification"
+text = "A metric outside its threshold fails the label; undefined metrics are reported, never hidden."
+
+[VER-6]
+area = "Verification"
+text = "Labels are checked against the profile: unexpected and missing labels are reported, non-integer masks are rejected."
+
+[PRF-1]
+area = "Profiles"
+text = "Profiles are validated strictly (unknown keys rejected) and support per-label overrides."
+
+[JOB-1]
+area = "Jobs"
+text = "Verification runs as a job in a separate worker process, with events that end in exactly one terminal state."
+
+[JOB-2]
+area = "Jobs"
+text = "Submitting again with the same idempotency key returns the existing job."
+
+[JOB-3]
+area = "Jobs"
+text = "Queued and running jobs can be cancelled."
+
+[JOB-4]
+area = "Jobs"
+text = "Failures are reported and never retried or moved to another provider; invalid requests are rejected at submit."
+
+[JOB-5]
+area = "Jobs"
+text = "When an input hash is given, it is verified before processing."
+
+[JOB-6]
+area = "Jobs"
+text = "A provider describes the operations it offers."
+
+[RPT-1]
+area = "Reports"
+text = "The HTML report is one self-contained file showing the verdict, per-label metrics, findings, inputs with hashes and provenance."
+
+[RPT-2]
+area = "Reports"
+text = "Text taken from inputs is escaped in the report."
+
+[RPT-3]
+area = "Reports"
+text = "A report can be rendered from a result file alone, without the input images."
+
+[CLI-1]
+area = "CLI"
+text = "The CLI exits 0 on pass, 1 on fail and 2 on usage or input errors."
+
+[CLI-2]
+area = "CLI"
+text = "The CLI writes the HTML report during verification or later from a result file."
+
+[UI-1]
+area = "Desktop"
+text = "The desktop app opens a dataset, renders slice and 3D views, verifies every case in the worker, steps to findings, switches overlays and themes, and writes a report."
+
+[REL-1]
+area = "Release"
+text = "One version number is used by the packages, the CLI, results and the build."
+
+[REL-2]
+area = "Release"
+text = "Only components allowed by the license policy ship; anything unattributed fails the build."
+
+[REL-3]
+area = "Release"
+text = "The single executable runs every CLI command headless and everything else as the desktop app."

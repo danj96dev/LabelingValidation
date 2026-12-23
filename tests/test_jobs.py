@@ -22,6 +22,7 @@ def provider(request):
     p.close()
 
 
+@pytest.mark.req("JOB-1")
 def test_job_verify_case_end_to_end(provider, tmp_path):
     p = demo_case(tmp_path)
     job = provider.submit(verify_request(p["prediction"], image=p["image"],
@@ -36,6 +37,7 @@ def test_job_verify_case_end_to_end(provider, tmp_path):
     assert "profile demo" in provider.logs(job)
 
 
+@pytest.mark.req("JOB-1")
 def test_job_events_iterator_ends_at_terminal_state(provider):
     job = provider.submit(sleep_req(0.2))
     events = list(provider.events(job))
@@ -43,6 +45,7 @@ def test_job_events_iterator_ends_at_terminal_state(provider):
     assert [e.seq for e in events] == sorted(e.seq for e in events)
 
 
+@pytest.mark.req("JOB-2")
 def test_job_idempotency_key_returns_same_job(provider):
     a = provider.submit(sleep_req(0.05), idempotency_key="k1")
     b = provider.submit(sleep_req(0.05), idempotency_key="k1")
@@ -50,6 +53,7 @@ def test_job_idempotency_key_returns_same_job(provider):
     assert provider.result(a, timeout=60).state == "succeeded"
 
 
+@pytest.mark.req("JOB-3")
 def test_job_cancel_queued_and_running(provider):
     first = provider.submit(sleep_req(30))
     second = provider.submit(sleep_req(30))
@@ -66,6 +70,7 @@ def test_job_cancel_queued_and_running(provider):
     assert provider.result(again, timeout=60).state == "succeeded"
 
 
+@pytest.mark.req("JOB-4")
 def test_job_failure_is_reported_not_retried(provider, tmp_path):
     job = provider.submit(verify_request(tmp_path / "missing.nii.gz"))
     res = provider.result(job, timeout=60)
@@ -75,6 +80,7 @@ def test_job_failure_is_reported_not_retried(provider, tmp_path):
     assert states(provider, job) == ["queued", "running", "failed"]
 
 
+@pytest.mark.req("JOB-4")
 def test_job_bad_requests_are_rejected_at_submit():
     with LocalProvider(inline=True) as p:
         with pytest.raises(ValueError, match="unknown operation"):
@@ -86,6 +92,7 @@ def test_job_bad_requests_are_rejected_at_submit():
                                 inputs={}))
 
 
+@pytest.mark.req("JOB-5")
 def test_job_input_hash_mismatch_fails(tmp_path):
     p = demo_case(tmp_path)
     req = verify_request(p["prediction"])
@@ -95,6 +102,7 @@ def test_job_input_hash_mismatch_fails(tmp_path):
     assert res.state == "failed" and "sha256" in res.error
 
 
+@pytest.mark.req("JOB-6")
 def test_capabilities_describe_verification():
     with LocalProvider(inline=True) as p:
         ops = {d.id: d for d in p.capabilities()}

@@ -18,8 +18,8 @@ optionally send jobs to a self-hosted or commercial processing server.
 | M1 | Core verification engine and `mivt verify` CLI | done: [usage](usage/verify.md), [metric spec](reference/metrics.md) |
 | M2 | Job runner, local provider, HTML reports | done: [jobs](reference/jobs.md), [report](usage/verify.md#html-report) |
 | M3 | Desktop vertical slice | done: [desktop app](usage/desktop.md) |
-| M4 | Release hardening: builds, SBOM, traceability | next |
-| M5 | Minimal remote backend (FastAPI) | |
+| M4 | Release hardening: version, SBOM + license gate, notices, traceability | done on Windows: [release checks](build.md#release-checks), [trace matrix](reference/trace.md); Linux build not yet run |
+| M5 | Minimal remote backend (FastAPI) | next |
 
 ## Where to read next
 
@@ -27,4 +27,4 @@ optionally send jobs to a self-hosted or commercial processing server.
 - [Verify a segmentation](usage/verify.md): the CLI, with a runnable demo.
 - [Review cases in the desktop app](usage/desktop.md): the workstation and its shortcuts.
 - [Architecture overview](architecture/overview.md): the one-page picture.
-- [Build & release](build.md): Nuitka builds and smoke tests.
+- [Build & release](build.md): Nuitka builds, smoke tests and release checks.

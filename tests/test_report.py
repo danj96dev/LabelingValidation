@@ -5,6 +5,7 @@ import struct
 import zlib
 
 import numpy as np
+import pytest
 
 from mivt_core.cli import main
 from mivt_core.phantoms import demo_case
@@ -19,6 +20,7 @@ def _demo_result(tmp_path):
                           profile=load_profile(p["profile"]))
 
 
+@pytest.mark.req("RPT-1")
 def test_png_encoder_round_trip():
     rgb = (np.arange(4 * 5 * 3) % 256).astype(np.uint8).reshape(4, 5, 3)
     data = png_bytes(rgb)
@@ -31,6 +33,7 @@ def test_png_encoder_round_trip():
     assert b"".join(rows) == rgb.tobytes()
 
 
+@pytest.mark.req("RPT-1")
 def test_report_contains_verdict_metrics_findings_provenance(tmp_path):
     p, r = _demo_result(tmp_path)
     html = render_html(r)
@@ -43,6 +46,7 @@ def test_report_contains_verdict_metrics_findings_provenance(tmp_path):
     assert "<script" not in html
 
 
+@pytest.mark.req("RPT-2")
 def test_report_escapes_text(tmp_path):
     _, r = _demo_result(tmp_path)
     r.labels[0].name = "<b>sphere</b>"
@@ -50,6 +54,7 @@ def test_report_escapes_text(tmp_path):
     assert "<b>sphere</b>" not in html and "&lt;b&gt;sphere&lt;/b&gt;" in html
 
 
+@pytest.mark.req("RPT-3")
 def test_report_without_inputs_on_disk_has_no_snapshots(tmp_path):
     _, r = _demo_result(tmp_path)
     for f in r.provenance.inputs:
@@ -58,6 +63,7 @@ def test_report_without_inputs_on_disk_has_no_snapshots(tmp_path):
     assert "data:image/png" not in html and 'class="verdict fail"' in html
 
 
+@pytest.mark.req("CLI-2", "RPT-3")
 def test_cli_verify_writes_report_and_report_command(tmp_path, capsys):
     p = demo_case(tmp_path)
     out, rep = tmp_path / "r.json", tmp_path / "r.html"
@@ -71,5 +77,6 @@ def test_cli_verify_writes_report_and_report_command(tmp_path, capsys):
     assert (tmp_path / "again.html").stat().st_size > 1000
 
 
+@pytest.mark.req("CLI-1")
 def test_cli_verify_missing_file_is_usage_error(tmp_path, capsys):
     assert main(["verify", str(tmp_path / "nope.nii.gz")]) == 2

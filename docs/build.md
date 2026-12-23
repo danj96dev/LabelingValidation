@@ -9,8 +9,14 @@ uv sync --all-groups
 uv run --group build python build/nuitka/build.py --clean
 ```
 
-Output: `build/out/app.dist/` containing `mivt.exe` (Windows) or `mivt` (Linux), plus `compilation-report.xml`.
-All flags live in `build/nuitka/build.py` and nowhere else.
+Output: `build/out/app.dist/` containing `mivt.exe` (Windows) or `mivt` (Linux), plus
+`build/out/compilation-report.xml` and `build/out/sbom.cdx.json`. All flags live in `build/nuitka/build.py`
+and nowhere else. After compiling, the script:
+
+1. prunes libraries nothing loads (`build/nuitka/prune.py`, see [size](#size));
+2. writes `build-info.json` (version, commit, dirty flag, build time) next to the executable;
+3. runs the [license gate](#licenses-and-sbom), which writes `licenses/` and fails the build on any
+   problem.
 
 | | Windows | Linux |
 |---|---|---|
@@ -58,16 +64,79 @@ Windows 11, Python 3.12.16, Nuitka 4.4.4, MSVC 14.5, PySide6 6.12.1, VTK 9.7.3 (
 | Subprocess job round-trip | 0.4 s (same as source: the work is in NumPy/ITK) |
 | Linux | build and clean-container test defined in CI, **not yet run** (CI is disabled, see below) |
 
-Largest contributors: VTK DLLs 244 MB (all of `vtk.libs` is bundled, even modules we don't import),
-SimpleITK 110 MB (one monolithic `.pyd`), SciPy 50 MB plus two OpenBLAS copies (NumPy and SciPy each ship one, ~20 MB
-each). Trimming `vtk.libs` to the modules we use is an M4 task.
+## Size
+
+M4 cut the build from 688 MB to **516 MB**:
+
+- `vtkmodules.all` is excluded: it imported all ~150 VTK Python modules. The build instead asks a real
+  import of the viewers which VTK modules get loaded (`vtk_modules()` in `build.py`) and includes those
+  21, because `vtkmodules` loads a module's dependencies by name, which Nuitka cannot see.
+- `prune.py` then reads the import tables of every binary and deletes the 156 `vtk.libs` DLLs nothing
+  loads (125 MB). Windows only; Linux keeps the full folder until it has an ELF equivalent.
+- `rich` and `pygments` (optional in pydantic, installed only for dev tools) are excluded.
+
+The remaining large parts: SimpleITK 110 MB (one monolithic `.pyd`), `vtk.libs` ~120 MB, SciPy 50 MB and two
+OpenBLAS copies (NumPy and SciPy each ship one, ~20 MB each).
+
+!!! tip "Missing VTK module"
+    `ImportError: Failed to load vtkX: No module named vtkmodules.vtkY` in a compiled build means a new
+    VTK import is not reached from `mivt_desktop.viewers` or `mivt_desktop.data`. Import it there, or add
+    that module to `vtk_modules()`.
+
+## Release checks
+
+Run all of these on a clean checkout before handing a build to anyone. None needs CI or a paid service.
+
+```sh
+uv run ruff check . && uv run lint-imports
+uv run python build/release/trace.py              # tests + docs/reference/trace.md
+uv run --group docs zensical build --strict
+uv run --group build python build/nuitka/build.py --clean   # includes the license gate
+build/out/app.dist/mivt --smoke-test --out smoke-out
+build/out/app.dist/mivt selfcheck
+build/out/app.dist/mivt --version                  # must not say +dirty
+```
+
+### Version
+
+The version lives in one place, `packages/core/src/mivt_core/__init__.py`; both `pyproject.toml` files
+must match it (a test checks). The build stamps it into the Windows file properties and `build-info.json`.
+`mivt --version`, the About dialog and every result's `provenance.environment.mivt` then show for example
+`0.1.0 (50654cec74, built 2026-12-22)`. A source checkout shows `0.1.0 (source)`.
+
+### Licenses and SBOM
+
+`build/release/sbom.py` reads what Nuitka actually bundled (from the compilation report, not the
+dependency tree), and checks each component against `build/release/license-policy.toml`:
+
+- permissive licenses (MIT, BSD, Apache-2.0, …) are allowed for any component;
+- weak copyleft (LGPL-3.0) is allowed only for the components named there: Qt, PySide6 and Shiboken6;
+- a component without an SPDX expression needs an entry under `[concluded]`, read from its license file;
+- every top-level file in `app.dist` must belong to a component, so nothing unaccounted ships.
+
+It writes `build/out/sbom.cdx.json` (CycloneDX 1.6, which also serves as the SOUP list) and
+`app.dist/licenses/`: `THIRD_PARTY_NOTICES.md` with the LGPL relinking note, each component's license
+files, and a copy of the SBOM. Run it alone with `uv run python build/release/sbom.py`.
+
+!!! warning "Before external distribution"
+    The relinking note keeps Qt replaceable (no onefile, no static linking). PySide6's small Python
+    start-up modules are compiled into the executable, as `pyside6-deploy` does. Have the LGPL position
+    reviewed before shipping outside the company.
+
+### Traceability
+
+Requirements live in `tests/requirements.toml`. Tests name the requirements they verify with
+`@pytest.mark.req("MET-2")`; an unknown id fails collection. `build/release/trace.py` runs the suite and
+writes the [trace matrix](reference/trace.md), and fails if a requirement has no passing test.
 
 ## Rules
 
 - Do not use onefile mode: the LGPL requires Qt to stay replaceable, and onefile starts more slowly.
 - Every heavy optional stack (torch, matplotlib, …) is excluded in `NOFOLLOW` unless an ADR says otherwise.
 - Do not expect Nuitka to speed up NumPy/ITK/VTK code; profile before optimizing.
-- License notices ship in `app.dist/licenses/`. An SBOM gate replaces the manual list in M4.
+- Never edit `app.dist/licenses/` by hand: change the policy or the dependency, then rebuild.
+- `--nofollow-import-to=vtkmodules.all`: that module imports all 150 VTK modules. Import the VTK
+  modules you need directly.
 
 ## CI
 
