@@ -15,3 +15,4 @@ build/out/
 .impeccable/*.out
 .impeccable/reference/
 demo/
+sample_data/

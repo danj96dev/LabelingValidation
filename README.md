@@ -4,8 +4,9 @@ A native desktop workstation for **verifying medical image segmentations**: step
 labels, compare against a reference (Dice, HD95, NSD, …), and write a self-contained HTML report. It runs fully
 offline. Optionally, it can send jobs to a self-hosted mivt server, and only after you agree.
 
-**Labeling is in development:** mask editing, 2D and colour images, DICOM, object annotations and model pre-labels.
-See the [labeling plan](docs/architecture/labeling-plan.md).
+**Labeling projects** track every mask as a version and record review decisions (submit, needs fix, accept); see
+[projects and review](docs/usage/projects.md). **In development:** mask editing, 2D and colour images, DICOM,
+object annotations and model pre-labels. See the [labeling plan](docs/architecture/labeling-plan.md).
 
 > Research and engineering QA only. **Not for diagnostic use.** `mivt` is a working name.
 

@@ -8,12 +8,12 @@ unchanged by the reorientation, so finding locations (LPS mm) map directly.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import numpy as np
 import SimpleITK as sitk
 from scipy import ndimage
 
+from mivt_core import dataset as _ds
 from mivt_core.metrics import boundary
 
 # Overlay codes in the uint8 display volume. 1..199 are label ids.
@@ -23,58 +23,9 @@ CODE_EXTRA = 210           # prediction-only voxel between stripes
 CODE_EXTRA_STRIPE = 211    # prediction-only voxel on the opposite-diagonal stripe
 CODE_REF_OUTLINE = 220     # reference boundary (outline mode)
 
-_NAMES = {
-    "image": ("image", "img", "ct", "mri", "volume"),
-    "prediction": ("prediction", "pred", "seg", "segmentation", "label", "mask"),
-    "reference": ("reference", "ref", "gt", "ground_truth", "groundtruth", "truth"),
-}
-
-
-def _is_nifti(p: Path) -> bool:
-    return p.name.lower().endswith((".nii", ".nii.gz"))
-
-
-def _stem(p: Path) -> str:
-    n = p.name.lower()
-    return n[:-7] if n.endswith(".nii.gz") else n[:-4]
-
-
-@dataclass
-class CaseRef:
-    id: str
-    folder: Path
-    image: Path | None
-    prediction: Path
-    reference: Path | None
-
-
-def _case_in(folder: Path) -> CaseRef | None:
-    files = [p for p in folder.iterdir() if p.is_file() and _is_nifti(p)]
-    found: dict[str, Path] = {}
-    for role, names in _NAMES.items():
-        for p in files:
-            if _stem(p) in names and role not in found:
-                found[role] = p
-    if "prediction" not in found:
-        return None
-    return CaseRef(id=folder.name, folder=folder, image=found.get("image"),
-                   prediction=found["prediction"], reference=found.get("reference"))
-
-
-def discover(folder: str | Path) -> tuple[list[CaseRef], Path | None]:
-    """A folder is either one case, or a dataset of case subfolders (sorted by name).
-
-    A case folder holds NIfTI files named image / prediction / reference (common synonyms
-    accepted). A `profile.toml` in the dataset (or case) folder is used for verification.
-    """
-    root = Path(folder)
-    profile = root / "profile.toml"
-    profile = profile if profile.exists() else None
-    single = _case_in(root)
-    if single:
-        return [single], profile
-    cases = [c for d in sorted(p for p in root.iterdir() if p.is_dir()) if (c := _case_in(d))]
-    return cases, profile
+# Discovery lives in core (the CLI and projects use it too); re-exported for the UI.
+CaseRef = _ds.CaseRef
+discover = _ds.discover
 
 
 def _orient(img: sitk.Image) -> sitk.Image:
@@ -143,10 +94,17 @@ def _default_window(image: np.ndarray) -> tuple[float, float]:
 
 def load_case(ref: CaseRef) -> CaseData:
     """Read, reorient and derive everything the views need. Runs off the UI thread."""
-    pred_img = _orient(sitk.ReadImage(str(ref.prediction)))
-    raw_dir = np.array(sitk.ReadImage(str(ref.prediction)).GetDirection()).reshape(3, 3)
+    grid = ref.prediction if ref.prediction is not None else ref.image
+    if grid is None:
+        raise ValueError(f"case {ref.id} has neither an image nor a mask")
+    raw = sitk.ReadImage(str(grid))
+    pred_img = _orient(raw)
+    raw_dir = np.array(raw.GetDirection()).reshape(3, 3)
     oblique = bool(np.max(np.abs(np.abs(raw_dir) - np.round(np.abs(raw_dir)))) > 1e-3)
-    pred = sitk.GetArrayFromImage(pred_img).astype(np.uint16)
+    if ref.prediction is not None:
+        pred = sitk.GetArrayFromImage(pred_img).astype(np.uint16)
+    else:  # an unlabelled project case: an empty mask on the image grid
+        pred = np.zeros(sitk.GetArrayViewFromImage(pred_img).shape, np.uint16)
 
     ref_arr = None
     if ref.reference is not None:

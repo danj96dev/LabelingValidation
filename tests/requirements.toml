@@ -165,3 +165,43 @@ text = "When the server cannot be reached the submission fails; it never falls b
 [UI-2]
 area = "Desktop"
 text = "The desktop shows where processing runs, and before anything is sent to a server it lists the files and destination and asks; declining sends nothing."
+
+[UI-3]
+area = "Desktop"
+text = "For a project, the queue shows every case's review state, and submit, needs fix and accept taken in the desktop are recorded in the project."
+
+[PRJ-1]
+area = "Projects"
+text = "Creating and working in a project never changes the data folder."
+
+[PRJ-2]
+area = "Projects"
+text = "Saving creates a new version and never overwrites one; each version records author, time, tool, parent and the SHA-256 of its file."
+
+[PRJ-3]
+area = "Projects"
+text = "A mask on a different grid (size, spacing, origin or direction) from its case is refused as a version."
+
+[PRJ-4]
+area = "Projects"
+text = "Review states follow the workflow (unlabeled, in progress, submitted, needs fix, accepted); a version saved after a decision makes the case in progress again, and decisions out of turn are refused."
+
+[PRJ-5]
+area = "Projects"
+text = "A project can forbid reviewing your own submission."
+
+[PRJ-6]
+area = "Projects"
+text = "Needs fix, reopen and comments require a note."
+
+[PRJ-7]
+area = "Projects"
+text = "A damaged log line (for example after a crash) is skipped and reported; the rest of the project opens."
+
+[PRJ-8]
+area = "Projects"
+text = "The CSV export has one row per case with its review state, latest version and last decision."
+
+[PRJ-9]
+area = "Projects"
+text = "The CLI creates projects, imports predictions, records versions and decisions, and exits 2 on a refused request."

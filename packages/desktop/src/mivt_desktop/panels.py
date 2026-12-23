@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from mivt_desktop import theme
 
 ROLE_STATE = Qt.ItemDataRole.UserRole + 1
+ROLE_REVIEW = Qt.ItemDataRole.UserRole + 2
 
 
 def header(text: str) -> QLabel:
@@ -120,6 +121,57 @@ class StateDelegate(QStyledItemDelegate):
         paint_state(p, QRectF(option.rect), index.data(ROLE_STATE) or "none", self.t)
 
 
+def review_color(state: str, t: theme.Tokens) -> str:
+    return {"submitted": t.blue, "needs_fix": t.amber, "accepted": t.green,
+            "in_progress": t.text}.get(state, t.muted)
+
+
+def paint_review(p: QPainter, c: QPointF, state: str, t: theme.Tokens):
+    """Review state by shape, filling up as work advances: unlabeled = ring, in progress =
+    half disc, submitted = full disc, needs fix = triangle, accepted = check mark."""
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    col = QColor(review_color(state, t))
+    r = 4.5
+    box = QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r)
+    if state == "needs_fix":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(col))
+        p.drawPolygon(QPolygonF([QPointF(c.x(), c.y() - r - 0.5),
+                                 QPointF(c.x() + r + 0.5, c.y() + r),
+                                 QPointF(c.x() - r - 0.5, c.y() + r)]))
+    elif state == "accepted":
+        p.setPen(QPen(col, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        p.drawPolyline(QPolygonF([QPointF(c.x() - r, c.y()), QPointF(c.x() - 1.2, c.y() + r - 1),
+                                  QPointF(c.x() + r, c.y() - r + 0.5)]))
+    elif state == "submitted":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(col))
+        p.drawEllipse(box)
+    else:
+        p.setPen(QPen(col, 1.4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(box)
+        if state == "in_progress":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(col))
+            p.drawPie(box, 90 * 16, 180 * 16)  # left half filled
+    p.restore()
+
+
+class ReviewDelegate(QStyledItemDelegate):
+    def __init__(self, tokens, parent=None):
+        super().__init__(parent)
+        self.t = tokens
+
+    def paint(self, p, option, index):
+        super().paint(p, option, index)
+        state = index.data(ROLE_REVIEW)
+        if state:
+            paint_review(p, QRectF(option.rect).center(), state, self.t)
+
+
 class _Table(QTableWidget):
     def __init__(self, cols: list[str], right: tuple[int, ...] = (), parent=None):
         super().__init__(0, len(cols), parent)
@@ -170,19 +222,49 @@ class CaseQueue(QWidget):
         self.summary.setFont(theme.mono_font(8.5))
         top.addWidget(self.summary)
         lay.addLayout(top)
-        self.table = _Table(["#", "Case", "", "Dice min"], right=(0, 3))
+        self.table = _Table(["#", "Case", "", "", "Dice min"], right=(0, 4))
+        self.table.horizontalHeaderItem(2).setToolTip("Review state")
+        self.table.horizontalHeaderItem(3).setToolTip("Verification verdict")
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        for col, w in ((0, 34), (2, 26), (3, 70)):
+        for col, w in ((0, 34), (2, 24), (3, 26), (4, 70)):
             h.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(col, w)
         self.delegate = StateDelegate(tokens, self.table)
-        self.table.setItemDelegateForColumn(2, self.delegate)
+        self.table.setItemDelegateForColumn(3, self.delegate)
+        self.review_delegate = ReviewDelegate(tokens, self.table)
+        self.table.setItemDelegateForColumn(2, self.review_delegate)
+        self.table.setColumnHidden(2, True)  # shown for projects
         self.table.cellClicked.connect(lambda r, _c: self.caseActivated.emit(r))
-        lay.addWidget(self.table)
+        lay.addWidget(self.table, 1)
+        self.footer = QLabel("")
+        self.footer.setObjectName("Muted")
+        self.footer.setWordWrap(True)
+        self.footer.setContentsMargins(12, 8, 12, 10)
+        self.footer.setVisible(False)
+        lay.addWidget(self.footer)
+
+    def set_review(self, states: list[str] | None):
+        """Review state per row, or None for a plain dataset (no review column)."""
+        self.table.setColumnHidden(2, states is None)
+        self.footer.setVisible(states is not None)
+        if states is None:
+            return
+        for r, st in enumerate(states):
+            it = self.table.item(r, 2)
+            it.setData(ROLE_REVIEW, st)
+            it.setToolTip(st.replace("_", " ").capitalize())
+        order = (("accepted", "✓ accepted"), ("submitted", "● submitted"),
+                 ("needs_fix", "▲ needs fix"), ("in_progress", "◐ in progress"),
+                 ("unlabeled", "○ unlabeled"))
+        parts = [f"{text} {states.count(k)}".replace(" ", "\u00a0") for k, text in order
+                 if states.count(k)]
+        self.footer.setText("   ".join(parts))  # wraps only between states
+        self.table.viewport().update()
 
     def set_tokens(self, t):
         self.delegate.t = t
+        self.review_delegate.t = t
         for r in range(self.table.rowCount()):
             self.table.item(r, 0).setForeground(QColor(t.muted))
         self.table.viewport().update()
@@ -193,8 +275,9 @@ class CaseQueue(QWidget):
             self.table.item_at(r, 0, str(r + 1), mono=True, align=RIGHT).setForeground(
                 QColor(self.delegate.t.muted))
             self.table.item_at(r, 1, cid)
-            self.table.item_at(r, 2).setData(ROLE_STATE, "none")
-            self.table.item_at(r, 3, "–", mono=True, align=RIGHT)
+            self.table.item_at(r, 2)
+            self.table.item_at(r, 3).setData(ROLE_STATE, "none")
+            self.table.item_at(r, 4, "–", mono=True, align=RIGHT)
         self._update_summary()
 
     def set_current(self, row: int):
@@ -203,16 +286,16 @@ class CaseQueue(QWidget):
                                 QAbstractItemView.ScrollHint.EnsureVisible)
 
     def set_state(self, row: int, state: str, dice_min: float | None = None):
-        self.table.item(row, 2).setData(ROLE_STATE, state)
+        self.table.item(row, 3).setData(ROLE_STATE, state)
         if dice_min is not None:
-            self.table.item(row, 3).setText(f"{dice_min:.3f}")
+            self.table.item(row, 4).setText(f"{dice_min:.3f}")
         elif state in ("running", "queued", "none", "error"):
-            self.table.item(row, 3).setText({"running": "running", "queued": "queued",
+            self.table.item(row, 4).setText({"running": "running", "queued": "queued",
                                              "error": "error"}.get(state, "–"))
         self._update_summary()
 
     def _update_summary(self):
-        states = [self.table.item(r, 2).data(ROLE_STATE) for r in range(self.table.rowCount())]
+        states = [self.table.item(r, 3).data(ROLE_STATE) for r in range(self.table.rowCount())]
         n = len(states)
         fails = states.count("fail")
         done = sum(s in ("pass", "fail") for s in states)

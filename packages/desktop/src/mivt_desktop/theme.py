@@ -120,6 +120,18 @@ QLabel#CaseTitle {{ color: {t.text}; font-weight: 600; }}
 QLabel#Verdict[verdict="pass"] {{ color: {t.green}; }}
 QLabel#Verdict[verdict="fail"] {{ color: {t.red}; }}
 QLabel#Verdict[verdict="none"] {{ color: {t.muted}; }}
+QLabel#ReviewState {{ font-weight: 600; }}
+QLabel#ReviewState[review="in_progress"] {{ color: {t.text}; }}
+QLabel#ReviewState[review="submitted"] {{ color: {t.blue}; }}
+QLabel#ReviewState[review="needs_fix"] {{ color: {t.amber}; }}
+QLabel#ReviewState[review="accepted"] {{ color: {t.green}; }}
+QLabel#ReviewState[review="unlabeled"] {{ color: {t.muted}; }}
+QLineEdit, QPlainTextEdit {{
+  background: {t.ground}; color: {t.text}; border: 1px solid {t.seam}; border-radius: 3px;
+  padding: 4px 6px; selection-background-color: {t.blue}; selection-color: {t.on_accent};
+}}
+QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {t.blue}; }}
+QDialog {{ background: {t.panel}; }}
 QPushButton#Location {{ color: {t.green}; background: transparent; border: 1px solid {t.seam}; border-radius: 3px; padding: 2px 8px; min-height: 0; }}
 QPushButton#Location[remote="true"] {{ color: {t.amber}; }}
 QPushButton#Location:hover {{ border-color: {t.muted}; }}

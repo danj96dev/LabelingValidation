@@ -23,14 +23,22 @@ self-hosted or commercial processing server.
 | M4 | Release hardening: version, SBOM + license gate, notices, traceability | done on Windows: [release checks](build.md#release-checks), [trace matrix](reference/trace.md); Linux build not yet run |
 | M5 | Minimal remote backend (FastAPI) | done: [remote processing](usage/remote.md) |
 
-Next: **labeling** for medical images in general (milestones L0–L9). See the [labeling plan](architecture/labeling-plan.md)
-and [ADR 0003](decisions/0003-labeling-and-general-images.md). Today the app verifies existing labels but cannot
-edit them yet.
+Labeling for medical images in general is milestones L0–L9; see the [labeling plan](architecture/labeling-plan.md)
+and [ADR 0003](decisions/0003-labeling-and-general-images.md).
+
+| Milestone | Scope | State |
+|---|---|---|
+| L0 | Plan and design direction | done: [plan](architecture/labeling-plan.md#design) |
+| L1 | Projects, versions, review states | done: [projects and review](usage/projects.md), [format](reference/project-format.md) |
+| L2 | Mask editing (3D) | next |
+
+The app cannot edit masks yet (L2). Until then, versions come from predictions or from masks made in another tool.
 
 ## Where to read next
 
 - [Getting started](getting-started.md): set up, run, test.
 - [A review session, step by step](usage/walkthrough.md): how the app is used in practice, with screenshots.
+- [Labeling projects and review](usage/projects.md): versions, submit / needs fix / accept, CSV export.
 - [Verify a segmentation](usage/verify.md): the CLI, with a runnable demo.
 - [Review cases in the desktop app](usage/desktop.md): the workstation and its shortcuts.
 - [Remote processing](usage/remote.md): run a server, connect to it, and what is sent.

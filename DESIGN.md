@@ -239,6 +239,18 @@ Panel header CASES with a mono summary ("3/3 run · 2 fail"), then a table: mono
 - **LABELS table**: visibility checkbox, 14px label swatch with name, then mono Pred mL, Ref mL, Dice, HD95 right-aligned. Dice under threshold turns red. Height fits its rows (no scroll).
 - **FINDINGS table**: finding id (F1...), severity drawn as shape plus word (error = red diamond, warning = amber triangle, info = muted ring), and the wrapped finding text. Clicking a finding jumps every view to it. Empty state: muted "No findings yet."
 
+### Review state (projects)
+Five states, drawn as marks that fill up as work advances, so they read without colour: unlabeled = muted ring, in progress = ring with the left half filled (text colour), submitted = blue disc, needs fix = amber triangle, accepted = green check mark. Same 9px box as the verdict marks. The queue shows them in their own column before the verdict, with counts per state under the table (`✓ accepted 2   ● submitted 2 …`, wrapping only between states). The submitted disc replaces the ◆ in the Label mode sketch, because a solid diamond already means *fail*.
+
+### Review and History (projects)
+Under the inspector, separated by a rule. **REVIEW**: the state word in its colour (11pt, 600) with its mark, the deciding person and time right-aligned in muted text, then the newest note (wrapped), a muted attribution line ("reviewer, needs fix 14:20 on v0001") and a mono blue link "→ go to x, y, z mm" when the note has a position. Below it, the actions for the state only, full width: Comment plus the one primary action (Submit / Resubmit, or Needs fix + Accept with Accept primary, or Reopen). **HISTORY**: a table of versions, newest first and bold: mono id, author, what made it, mono local time. At most five rows show before it scrolls; empty state "No versions yet. The first save creates v0001."
+
+### Note dialog
+Panel-coloured dialog: a one-line prompt naming the case, a 96px plain-text field, and "Attach the crosshair position (x, y, z mm)" checked by default. The confirm button carries the action's name and is primary. It stays disabled until there is text whenever a note is required (needs fix, reopen, comment).
+
+### Label mode (direction, built in L2–L3)
+Chosen 2026-12-23: **tool rail and inspector** (brief: `.impeccable/surfaces/label-mode.md`, sketch next to it). A 40px tool rail between the queue and the views, icons in groups (paint, assisted, objects) with their key letter; the inspector stacks LABELS (search, number keys, swatch, eye, lock), tool options, REVIEW and HISTORY. A Label | Review segmented control in the top bar; Review mode hides the rail and the tool options and nothing else moves. Signature: the active label's colour as a 3px bar on its LABELS row and on the brush ring in the views.
+
 ### Tables
 Panel background, no outer border, 1px seam under each row, 26px rows, 0 4px cell padding. Headers: panel background, muted 600 text, 1px seam underline. Selected row: elevated fill, text colour unchanged.
 

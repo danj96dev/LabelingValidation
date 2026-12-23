@@ -8,14 +8,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QDialog,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMenuBar,
@@ -31,11 +33,13 @@ from PySide6.QtWidgets import (
 
 from mivt_core.buildinfo import version_string
 from mivt_core.profile import Profile, load_profile
+from mivt_core.project import Project, ProjectError, default_author
 from mivt_desktop import data as D
 from mivt_desktop import theme
 from mivt_desktop.jobs import Job, VerifyService
 from mivt_desktop.panels import CaseQueue, Inspector
 from mivt_desktop.remote_ui import Location, LocationDialog, ask_transfer
+from mivt_desktop.review_ui import NoteDialog, ReviewPanel
 from mivt_desktop.ruler import OverviewRuler
 from mivt_desktop.viewers import SliceView, SurfaceView, build_surfaces, overlay_lut, to_vtk
 
@@ -85,6 +89,9 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("mivt")
         self.resize(1440, 900)
         self.cases: list[D.CaseRef] = []
+        self.dataset_root: Path | None = None
+        self.project: Project | None = None
+        self.author = str(QSettings("mivt", "mivt").value("review/author", "")) or default_author()
         self.profile_path: Path | None = None
         self.profile = Profile()
         self.index = -1
@@ -136,6 +143,18 @@ class MainWindow(QMainWindow):
         self.inspector.reportRequested.connect(self.open_report)
         self.inspector.labelSelected.connect(self._jump_to_label)
         self.inspector.visibilityChanged.connect(self._set_visible)
+        self.review = ReviewPanel(self.t)
+        self.review.actionRequested.connect(self.review_action)
+        self.review.locationRequested.connect(self.set_position)
+        self.review.setVisible(False)
+        right = QWidget()
+        right.setObjectName("Panel")
+        right.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(0)
+        rv.addWidget(self.inspector, 1)
+        rv.addWidget(self.review)
 
         self.center = QStackedWidget()
         self.center.addWidget(self._empty_state())
@@ -146,9 +165,9 @@ class MainWindow(QMainWindow):
         split.setChildrenCollapsible(False)
         split.addWidget(self.queue)
         split.addWidget(self.center)
-        split.addWidget(self.inspector)
+        split.addWidget(right)
         self.queue.setMinimumWidth(220)
-        self.inspector.setMinimumWidth(320)
+        right.setMinimumWidth(320)
         split.setStretchFactor(1, 1)
         split.setSizes([250, 850, 350])
         outer.addWidget(split, 1)
@@ -161,7 +180,11 @@ class MainWindow(QMainWindow):
         self.st_profile.setFont(theme.mono_font(8.5))
         self.st_cursor = QLabel("")
         self.st_cursor.setFont(theme.mono_font(8.5))
-        for w in (self.st_worker, self.st_profile):
+        self.st_author = QLabel("")
+        self.st_author.setToolTip("Name recorded with your versions and review decisions. "
+                                  "Change it in File > Your name.")
+        self.st_author.setVisible(False)
+        for w in (self.st_worker, self.st_profile, self.st_author):
             sb.addWidget(w)
         sb.addPermanentWidget(self.st_cursor)
         sb.addPermanentWidget(QLabel("Research use only · not for diagnostic use"))
@@ -256,14 +279,15 @@ class MainWindow(QMainWindow):
         w = QWidget()
         v = QVBoxLayout(w)
         v.addStretch()
-        title = QLabel("Open a dataset to start reviewing")
+        title = QLabel("Open a dataset or project to start")
         f = theme.ui_font()
         f.setPointSizeF(13)
         f.setWeight(f.Weight.DemiBold)
         title.setFont(f)
         body = QLabel(
-            "Choose a folder of cases: one subfolder per case, each holding image, prediction\n"
-            "and (optionally) reference NIfTI files. A profile.toml next to them sets the rules.")
+            "Choose a folder of cases (one subfolder per case, each holding image, prediction\n"
+            "and optionally reference NIfTI files), or a project folder. A profile.toml next to\n"
+            "the cases sets the verification rules.")
         body.setObjectName("Muted")
         row = QHBoxLayout()
         b_open = QPushButton("Open folder…")
@@ -349,6 +373,11 @@ class MainWindow(QMainWindow):
         act(m, "Open folder…", self.open_dialog, ["Ctrl+O"])
         act(m, "Create demo dataset…", self.create_demo)
         m.addSeparator()
+        self.act_new_project = act(m, "New project from this dataset…", self.new_project,
+                                   ["Ctrl+Shift+N"])
+        self.act_reload = act(m, "Reload project", self.reload_project, ["F5"])
+        act(m, "Your name…", self.set_author)
+        m.addSeparator()
         act(m, "Quit", self.close, ["Ctrl+Q"])
 
         m = mb.addMenu("&Case")
@@ -393,6 +422,21 @@ class MainWindow(QMainWindow):
         act(m, "Export report…", self.export_report, ["Ctrl+E"])
         act(m, "Export result JSON…", self.export_json)
 
+        m = mb.addMenu("&Review")
+        self.review_actions = [
+            act(m, "Submit for review", lambda: self.review_action("submit"),
+                ["Ctrl+Return", "Ctrl+Enter"]),
+            act(m, "Accept", lambda: self.review_action("accept"), ["Ctrl+Shift+A"]),
+            act(m, "Needs fix…", lambda: self.review_action("needs_fix"), ["Ctrl+Shift+F"]),
+            act(m, "Comment…", lambda: self.review_action("comment"), ["Ctrl+M"]),
+            act(m, "Reopen…", lambda: self.review_action("reopen")),
+        ]
+        m.addSeparator()
+        self.review_actions += [
+            act(m, "Next case to review", self.next_to_review, ["Ctrl+J"]),
+            act(m, "Export review CSV…", self.export_csv),
+        ]
+
         m = mb.addMenu("&Help")
         act(m, "Keyboard shortcuts", self.show_shortcuts, ["F1"])
         act(m, "About mivt", self.show_about)
@@ -402,6 +446,11 @@ class MainWindow(QMainWindow):
             w.setEnabled(on)
         for b in self.seg.buttons():
             b.setEnabled(on)
+        for a in getattr(self, "review_actions", []):
+            a.setEnabled(on and self.project is not None)
+        if hasattr(self, "act_new_project"):
+            self.act_new_project.setEnabled(on and self.project is None)
+            self.act_reload.setEnabled(self.project is not None)
 
     # ============================================================== dataset
     def open_dialog(self):
@@ -421,11 +470,36 @@ class MainWindow(QMainWindow):
         self.open_folder(Path(folder) / "mivt-demo")
 
     def open_folder(self, folder: str | Path):
+        if Project.is_project(folder):
+            self.open_project(folder)
+            return
         cases, profile = D.discover(folder)
         if not cases:
             QMessageBox.warning(self, "No cases found",
                                 f"No case with a prediction NIfTI was found in\n{folder}")
             return
+        self.project = None
+        self.dataset_root = Path(folder)
+        self._open_cases(cases, profile, Path(folder).name)
+
+    def open_project(self, folder: str | Path):
+        try:
+            proj = Project.open(folder)
+        except (ProjectError, OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot open project", str(exc))
+            return
+        if not proj.cases:
+            QMessageBox.warning(self, "No cases found",
+                                f"The project's data folder has no cases:\n{proj.data_dir}")
+            return
+        self.project = proj
+        self.dataset_root = proj.data_dir
+        self._open_cases([proj.display_ref(c.id) for c in proj.cases], proj.profile_path,
+                         proj.config.name)
+        if proj.warnings:
+            self.statusBar().showMessage("Project: " + "; ".join(proj.warnings), 10000)
+
+    def _open_cases(self, cases: list[D.CaseRef], profile: Path | None, title: str):
         self.jobs.cancel()
         self.cases, self.profile_path = cases, profile
         try:
@@ -438,11 +512,148 @@ class MainWindow(QMainWindow):
         self.cache.clear()
         self.results.clear()
         self.queue.set_cases([c.id for c in cases])
-        self.setWindowTitle(f"mivt · {Path(folder).name}")
+        self.setWindowTitle(f"mivt · {title}")
         self.center.setCurrentIndex(1)
         self._set_enabled(True)
+        self.review.setVisible(self.project is not None)
+        self.st_author.setVisible(self.project is not None)
+        self.st_author.setText(f"as {self.author}")
         self.index = -1
+        self.current = None
+        self._refresh_review()
         self.go_to(0)
+
+    # ============================================================== projects & review
+    def new_project(self):
+        if self.dataset_root is None or self.project is not None:
+            return
+        folder = QFileDialog.getExistingDirectory(
+            self, "Choose an empty folder for the project (not inside the data folder)")
+        if not folder:
+            return
+        has_pred = any(c.prediction is not None for c in self.cases)
+        use_pred = has_pred and QMessageBox.question(
+            self, "Start from the predictions?",
+            "Make each case's prediction its first version (v0001)?\n\n"
+            "Yes: annotators correct the predictions.\nNo: cases start unlabeled.",
+        ) == QMessageBox.StandardButton.Yes
+        try:
+            proj = Project.create(folder, self.dataset_root, profile=self.profile_path)
+            if use_pred:
+                proj.import_predictions(self.author)
+        except (ProjectError, OSError) as exc:
+            QMessageBox.warning(self, "Cannot create project", str(exc))
+            return
+        self.open_project(proj.folder)
+
+    def reload_project(self):
+        if self.project is None:
+            return
+        before = {c.id: c.prediction for c in self.cases}
+        current_id = self.cases[self.index].id if 0 <= self.index < len(self.cases) else None
+        self.project.reload()
+        self.cases = [self.project.display_ref(c.id) for c in self.project.cases]
+        changed = {c.id for c in self.cases if before.get(c.id) != c.prediction}
+        for cid in changed:  # a new version: what was loaded and verified is stale
+            self.cache.pop(cid, None)
+            self.results.pop(cid, None)
+        self.queue.set_cases([c.id for c in self.cases])
+        for row, c in enumerate(self.cases):
+            res = self.results.get(c.id)
+            if res:
+                dices = [lr["comparison"]["dice"] for lr in res["labels"]
+                         if lr.get("comparison")]
+                self.queue.set_state(row, res["verdict"], min(dices) if dices else None)
+        ids = [c.id for c in self.cases]
+        self.index = ids.index(current_id) if current_id in ids else 0
+        if current_id in changed or current_id not in ids:
+            self.current = None
+            target, self.index = self.index, -1
+            self.go_to(target)
+        else:
+            self.queue.set_current(self.index)
+        self._refresh_review()
+        self.statusBar().showMessage(f"Project reloaded · {len(changed)} case(s) changed.", 4000)
+
+    def set_author(self):
+        name, ok = QInputDialog.getText(self, "Your name",
+                                        "Name recorded with your versions and decisions:",
+                                        text=self.author)
+        if ok and name.strip():
+            self.author = name.strip()
+            QSettings("mivt", "mivt").setValue("review/author", self.author)
+            self.st_author.setText(f"as {self.author}")
+
+    def _project_case(self):
+        if self.project is None or not 0 <= self.index < len(self.cases):
+            return None
+        return self.project.case(self.cases[self.index].id)
+
+    def _refresh_review(self):
+        if self.project is None:
+            self.queue.set_review(None)
+            return
+        self.queue.set_review([c.state for c in self.project.cases])
+        c = self._project_case()
+        if c is not None:
+            self.review.show_case(c)
+
+    _PROMPTS = {
+        "submit": ("Submit", "Optional note for the reviewer.", False),
+        "accept": ("Accept", "Optional note.", False),
+        "needs_fix": ("Needs fix", "What needs fixing? The annotator sees this note.", True),
+        "reopen": ("Reopen", "Why is this accepted case reopened?", True),
+        "comment": ("Comment", "Comment on this case.", True),
+    }
+
+    def review_action(self, kind: str):
+        c = self._project_case()
+        if c is None:
+            return
+        title, prompt, required = self._PROMPTS[kind]
+        pos = self.position if self.current is not None else None
+        dlg = NoteDialog(title, f"{c.id} · {prompt}", required, pos, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        text, loc = dlg.values()
+        p = self.project
+        try:
+            if kind == "submit":
+                p.submit(c.id, self.author, text)
+            elif kind == "accept":
+                p.accept(c.id, self.author, text, loc)
+            elif kind == "needs_fix":
+                p.needs_fix(c.id, self.author, text, loc)
+            elif kind == "reopen":
+                p.reopen(c.id, self.author, text)
+            else:
+                p.comment(c.id, self.author, text, loc)
+        except (ProjectError, OSError) as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return
+        self._refresh_review()
+        self.statusBar().showMessage(f"{c.id}: {c.state.replace('_', ' ')}", 4000)
+
+    def next_to_review(self):
+        if self.project is None:
+            return
+        n = len(self.project.cases)
+        for k in range(1, n + 1):
+            j = (self.index + k) % n
+            if self.project.cases[j].state == "submitted":
+                self.go_to(j)
+                return
+        self.statusBar().showMessage("No submitted case waits for review.", 4000)
+
+    def export_csv(self):
+        if self.project is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export review CSV",
+                                              f"{self.project.config.name}-review.csv",
+                                              "CSV (*.csv)")
+        if path:
+            self.project.export_csv(path)
+            self.statusBar().showMessage(f"CSV saved: {path}", 6000)
 
     # ============================================================== case navigation
     def step_case(self, delta: int):
@@ -457,6 +668,7 @@ class MainWindow(QMainWindow):
         self.queue.set_current(i)
         self.case_counter.setText(f"{i + 1} / {len(self.cases)}")
         self.case_title.setText(ref.id)
+        self._refresh_review()
         if ref.id in self.cache:
             self._show(self.cache[ref.id])
         else:
@@ -516,6 +728,7 @@ class MainWindow(QMainWindow):
         self._apply_wl()
         self.set_position(self.position)
         self._refresh_inspector()
+        self._refresh_review()
         self.slice_views[self.active_axis].setFocus()  # not the Prev button
         self.caseShown.emit(d.ref.id)
 
@@ -564,10 +777,10 @@ class MainWindow(QMainWindow):
         val = d.image[z, y, x]
         pl = int(d.prediction[z, y, x])
         parts = [f"{p_mm[0]:7.1f} {p_mm[1]:7.1f} {p_mm[2]:7.1f} mm", f"I {val:7.1f}",
-                 f"pred {self.profile.label_name(pl) if pl else '–'}"]
+                 f"pred {self.label_name(pl) if pl else '–'}"]
         if d.reference is not None:
             rl = int(d.reference[z, y, x])
-            parts.append(f"ref {self.profile.label_name(rl) if rl else '–'}")
+            parts.append(f"ref {self.label_name(rl) if rl else '–'}")
         self.st_cursor.setText("   ".join(parts))
 
     def _render_all(self):
@@ -650,7 +863,7 @@ class MainWindow(QMainWindow):
         d = self.current.data
         res = self.results.get(d.ref.id)
         vml = float(np.prod(d.spacing)) / 1000
-        names = {lab: self.profile.label_name(lab) for lab in d.labels}
+        names = {lab: self.label_name(lab) for lab in d.labels}
         stats: dict[int, dict] = {}
         for lab in d.labels:
             stats[lab] = {"pred_ml": float((d.prediction == lab).sum()) * vml,
@@ -660,7 +873,7 @@ class MainWindow(QMainWindow):
             failed_dice = {f.get("label") for f in res["findings"] if f["check"] == "compare.dice"}
             for lr in res["labels"]:
                 s = stats.setdefault(lr["label"], {})
-                names[lr["label"]] = lr["name"]
+                names[lr["label"]] = self.label_name(lr["label"], lr["name"])
                 if lr.get("comparison"):
                     s["dice"] = lr["comparison"]["dice"]
                     s["hd95"] = lr["comparison"]["hd95_mm"]
@@ -683,6 +896,14 @@ class MainWindow(QMainWindow):
                                        else "Press V to verify this case.")
             self.inspector.set_findings([])
         self.finding_cursor = -1
+
+    def label_name(self, label: int, fallback: str | None = None) -> str:
+        """The project's label schema names labels first, then the profile."""
+        if self.project is not None and label in self.project.config.labels:
+            return self.project.config.labels[label].name
+        if fallback is not None:
+            return fallback
+        return self.profile.label_name(label)
 
     # ============================================================== reports
     def _current_result(self) -> dict | None:
@@ -775,6 +996,10 @@ class MainWindow(QMainWindow):
         self._submit(self.cases)
 
     def _submit(self, refs: list[D.CaseRef]):
+        refs = [r for r in refs if r.prediction is not None]
+        if not refs:
+            self.statusBar().showMessage("Nothing to verify: the case has no mask yet.", 4000)
+            return
         jobs = [self._job_for(r) for r in refs]
         transfer = None
         if self.jobs.remote:
@@ -882,6 +1107,7 @@ class MainWindow(QMainWindow):
             r.set_tokens(self.t)
         self.queue.set_tokens(self.t)
         self.inspector.set_tokens(self.t)
+        self.review.set_tokens(self.t)
         self._refresh_icons()
         self._refresh_inspector()
 
@@ -896,7 +1122,10 @@ class MainWindow(QMainWindow):
             "1 2 3                  agreement / outlines / labels overlay\n"
             "O, [ ]                 overlay on/off, opacity\n"
             "C, R, W                crosshair, reset views, reset window/level\n"
-            "T                      light / dark theme\n\n"
+            "T                      light / dark theme\n"
+            "Ctrl+Enter             submit for review (projects)\n"
+            "Ctrl+Shift+A / F       accept / needs fix\n"
+            "Ctrl+M, Ctrl+J         comment, next case to review\n\n"
             "Mouse: left = crosshair, right drag = window/level,\n"
             "wheel = slice, Ctrl+wheel = zoom, middle drag = pan,\n"
             "double-click = reset view. Click the strip beside a view to jump."))

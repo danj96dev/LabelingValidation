@@ -1,6 +1,9 @@
-"""Regenerate the screenshots of docs/usage/walkthrough.md.
+"""Regenerate the screenshots of the usage guides.
 
-Usage:  uv run python build/docs/guide_screenshots.py
+Usage:  uv run python build/docs/guide_screenshots.py [walkthrough|review|all]
+
+walkthrough: docs/usage/walkthrough.md (docs/assets/guide/*.png)
+review:      docs/usage/projects.md (docs/assets/guide/projects/*.png)
 
 Drives the real desktop app through a review session on a fresh synthetic dataset (dark theme,
 1440x900, local processing) and writes docs/assets/guide/*.png. The window must be visible on
@@ -83,6 +86,20 @@ class Session:
         d.grab().save(str(OUT / f"{name}.png"))
         print(f"  {name}.png")
         d.reject()
+
+    def note(self, name: str | None, text: str) -> None:
+        """Type into the open note dialog, capture it, then confirm it."""
+        d = self.app.activeModalWidget()
+        d.text.setPlainText(text)
+        QApplication.processEvents()
+        if name:
+            d.grab().save(str(OUT / f"{name}.png"))
+            print(f"  {name}.png")
+        d.accept()
+
+    def as_user(self, name: str) -> None:
+        self.win.author = name
+        self.win.st_author.setText(f"as {name}")
 
     # --- waiting ---------------------------------------------------------------------------
     def until(self, cond, timeout: float = 120):
@@ -195,22 +212,118 @@ class Session:
         yield
 
 
-def main() -> int:
-    OUT.mkdir(parents=True, exist_ok=True)
-    data = Path(tempfile.mkdtemp(prefix="mivt-guide-")) / "review-batch"
+class ReviewSession(Session):
+    """A labeling project: submit, needs fix, a corrected version, resubmit, accept."""
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("case_001"))
+        yield
+        w.go_to(1)  # case_002: the imported prediction is shifted
+        self.until(self.case_shown("case_002"))
+        yield
+        self.shot("p01-project")
+        self.shot("p02-queue", w.queue, height=330)
+        yield
+
+        QTimer.singleShot(400, lambda: self.note("p03-submit-dialog",
+                                                 "Checked all slices; ready for review."))
+        w.review_action("submit")
+        yield
+        self.shot("p04-submitted", w.review)
+        yield
+
+        self.as_user("reviewer")
+        w.set_position((52.0, 44.0, 42.0))
+        QTimer.singleShot(400, lambda: self.note(
+            "p05-needs-fix-dialog",
+            "The sphere is shifted about 4 mm: its left edge is missed (red band) "
+            "and it spills over on the right (amber)."))
+        w.review_action("needs_fix")
+        yield
+        self.shot("p06-needs-fix")
+        self.shot("p06b-needs-fix-panel", w.review)
+        yield
+
+        # The annotator corrects the mask (here: in an external editor) and adds it as v0002.
+        self.as_user("annotator")
+        case = w.project.case("case_002")
+        w.project.save_version("case_002", case.ref.reference, "annotator", "external",
+                               note="corrected in an external editor")
+        w.reload_project()
+        yield
+        self.shot("p07-history", w.review)
+        QTimer.singleShot(400, lambda: self.note(None, "Moved the sphere; left edge fixed."))
+        w.review_action("submit")
+        yield
+
+        self.as_user("reviewer")
+        w.go_to(0)
+        self.until(self.case_shown("case_001"))
+        yield
+        w.next_to_review()  # Ctrl+J: the first submitted case after case_001
+        self.until(self.case_shown("case_002"))
+        yield
+        QTimer.singleShot(400, lambda: self.note(None, ""))
+        w.review_action("accept")
+        yield
+        self.shot("p08-accepted")
+        self.shot("p08b-accepted-panel", w.review)
+        yield
+
+
+def seed_project(root: Path) -> Path:
+    """A project mid-way: most cases imported, some reviewed, two not started."""
+    from mivt_core.project import Project
+
+    data = root / "demo-batch"
     demo_dataset(data, n_cases=8)
-    app = QApplication(sys.argv[:1])
+    for c in ("case_007", "case_008"):  # image only: still to be labelled
+        for f in ("prediction.nii.gz", "reference.nii.gz"):
+            (data / c / f).unlink()
+    proj = Project.create(root / "demo-labeling", data)
+    proj.import_predictions("annotator")
+    proj.submit("case_001", "annotator")
+    proj.accept("case_001", "reviewer")
+    proj.submit("case_003", "annotator")
+    proj.submit("case_004", "annotator")
+    proj.needs_fix("case_004", "reviewer", "The box label is missing.")
+    proj.submit("case_005", "annotator")
+    return proj.folder
+
+
+def run(kind: str) -> int:
+    root = Path(tempfile.mkdtemp(prefix="mivt-guide-"))
+    app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("mivt")
     theme.apply(app, theme.GRAPHITE)
     win = MainWindow(theme.GRAPHITE, Location())
     win.resize(1440, 900)
     win.move(40, 40)
     win.show()
-    s = Session(app, win, data)
+    if kind == "review":
+        global OUT
+        OUT = ROOT / "docs" / "assets" / "guide" / "projects"
+        OUT.mkdir(parents=True, exist_ok=True)
+        s = ReviewSession(app, win, seed_project(root))
+    else:
+        OUT.mkdir(parents=True, exist_ok=True)
+        data = root / "review-batch"
+        demo_dataset(data, n_cases=8)
+        s = Session(app, win, data)
     QTimer.singleShot(800, s.tick)
     rc = app.exec()
-    print(f"report HTML: {data.parent / 'report-case_002.html'}")
+    if kind != "review":
+        print(f"report HTML: {root / 'report-case_002.html'}")
     return rc
+
+
+def main() -> int:
+    kind = sys.argv[1] if len(sys.argv) > 1 else "all"
+    kinds = ["walkthrough", "review"] if kind == "all" else [kind]
+    return max(run(k) for k in kinds)
 
 
 if __name__ == "__main__":

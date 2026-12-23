@@ -3,7 +3,7 @@ version: 1
 slug: "label-mode"
 primary_target: "packages/desktop/src/mivt_desktop/main_window.py"
 related_targets: ["packages/desktop/src/mivt_desktop/panels.py", "packages/desktop/src/mivt_desktop/theme.py", "packages/desktop/src/mivt_desktop"]
-status: "brief written 2026-12-23, awaiting user confirmation"
+status: "confirmed 2026-12-23; L1 review parts built, Label mode itself in L2"
 ---
 
 # Surface: Label mode (labeling and review inside the main window)
@@ -63,3 +63,12 @@ the other options were "Work strip" and "Label column"). FORM: dealt structure, 
    - Icons are drawn as Qt paths, not image files (no new assets).
    - Open, and not for the builder to invent: the comment model (threads or a flat list), what "submit" locks, and
      whether reviewers can paint while in Review mode.
+
+## Resolved after confirmation (2026-12-23)
+
+- Comments: flat list per case; the panel shows the newest note. Full timeline with the L3 comparison view.
+- Submit does not lock: a new version makes the case in progress again.
+- Reviewers do not paint in Review mode; they switch to Label mode.
+- Deviation: submitted is a filled blue disc, not ◆ (a solid diamond already means fail in the verdict column).
+- Built in L1 (review only, no Label mode yet): queue review column and counts, REVIEW and HISTORY sections
+  under the existing inspector, note dialog. Recorded in DESIGN.md.

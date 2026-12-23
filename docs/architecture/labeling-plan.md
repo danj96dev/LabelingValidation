@@ -169,6 +169,20 @@ hides the rail and the tool options; nothing else moves. The brief, with the dis
 decisions, is in `.impeccable/surfaces/label-mode.md`, and the chosen sketch is next to it
 (`label-mode.sketch.html`, open it in a browser).
 
+### Decisions made in L1
+
+- **Comments are a flat list per case**, in `reviews.jsonl` next to the decisions. The panel shows the newest
+  note. A full timeline of a case (all notes and versions) is planned with the version comparison view in L3.
+- **Submitting does not lock a case.** Saving a new version after a submit or an accept makes the case *in
+  progress* again, so whatever is reviewed is always the latest version.
+- **Reviewers do not paint in Review mode.** To change a mask, switch to Label mode (L2). Who may do what beyond
+  self-review (roles, assignment) is L8.
+- **Review state is derived, never stored.** It is computed from the version history and the review log.
+- **The submitted mark is a filled disc, not ◆**, because a solid diamond already means "fail" in the verdict
+  column.
+- **Case discovery moved to `mivt_core.dataset`**, so the CLI and projects share it with the desktop. A project
+  case may have only an image; it is then unlabeled.
+
 ## Risks
 
 | Risk | Mitigation |
@@ -195,8 +209,8 @@ Update this table at the end of every session.
 
 | Milestone | State | Notes |
 |---|---|---|
-| L0 | in progress | plan, ADR 0003 and PRODUCT.md written 2026-12-23; layout chosen (tool rail and inspector); brief awaiting confirmation |
-| L1 | not started | |
+| L0 | done | plan, ADR 0003, PRODUCT.md; Label mode layout chosen (tool rail and inspector) and recorded in DESIGN.md (2026-12-23) |
+| L1 | done | `mivt_core.project`, `mivt project` CLI, review states in the queue, Review and History panel, CSV export, [guide with screenshots](../usage/projects.md), [format](../reference/project-format.md); requirements PRJ-1..9, UI-3 (2026-12-23) |
 | L2 | not started | |
 | L3 | not started | |
 | L4 | not started | |

@@ -8,6 +8,7 @@ nav = [
   { "Getting started" = "getting-started.md" },
   { "Usage" = [
       "usage/walkthrough.md",
+      "usage/projects.md",
       "usage/verify.md",
       "usage/desktop.md",
       "usage/remote.md",
@@ -15,6 +16,7 @@ nav = [
   { "Reference" = [
       "reference/metrics.md",
       "reference/profile.md",
+      "reference/project-format.md",
       "reference/jobs.md",
       "reference/trace.md",
   ] },

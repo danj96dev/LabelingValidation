@@ -1,6 +1,7 @@
 # Review cases in the desktop app
 
-For a guided tour with screenshots, see [a review session, step by step](walkthrough.md).
+For a guided tour with screenshots, see [a review session, step by step](walkthrough.md). Opening a project folder
+adds review states, decisions and version history: see [labeling projects and review](projects.md).
 
 The desktop app is a review station for one dataset at a time. It shows the case queue on the left, four views in the
 middle (axial, sagittal, coronal and 3D) and the inspector on the right.

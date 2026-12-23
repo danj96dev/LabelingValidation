@@ -1,4 +1,5 @@
-"""Command-line interface: `mivt verify`, `mivt report`, `mivt demo-data`, `mivt selfcheck`.
+"""Command-line interface: `mivt verify`, `mivt report`, `mivt project`, `mivt demo-data`,
+`mivt selfcheck`.
 
 Exit codes: 0 pass, 1 verification failed, 2 usage or input error.
 """
@@ -118,6 +119,48 @@ def _print_summary(result, out_path, report_path=None) -> None:
         print(f"report: {report_path}")
 
 
+def _cmd_project(args) -> int:
+    from mivt_core.project import STATE_TEXT, Project, ProjectError
+
+    author = args.author
+    try:
+        if args.action == "init":
+            proj = Project.create(args.folder, args.data, name=args.name, profile=args.profile)
+            print(f"project {proj.config.name}: {len(proj.cases)} cases from {proj.data_dir}")
+            if args.import_predictions:
+                n = len(proj.import_predictions(author))
+                print(f"{n} prediction(s) imported as v0001")
+            return 0
+        proj = Project.open(args.folder)
+        for w in proj.warnings:
+            print(f"warning: {w}", file=sys.stderr)
+        if args.action == "status":
+            counts = proj.counts()
+            print(f"project {proj.config.name}: {len(proj.cases)} cases; "
+                  + ", ".join(f"{STATE_TEXT[k].lower()} {v}" for k, v in counts.items()))
+            for c in proj.cases:
+                v = c.latest
+                print(f"  {c.id:<20} {STATE_TEXT[c.state]:<12} "
+                      f"{v.id if v else '-':<6} {v.author if v else ''}")
+        elif args.action == "import-predictions":
+            n = len(proj.import_predictions(author))
+            print(f"{n} prediction(s) imported as v0001")
+        elif args.action == "add-version":
+            v = proj.save_version(args.case, args.mask, author, args.tool, args.note or "")
+            print(f"{args.case}: saved {v.id} ({v.sha256[:12]})")
+        elif args.action == "export":
+            print(f"csv: {proj.export_csv(args.csv)}")
+        else:
+            fn = {"submit": proj.submit, "accept": proj.accept, "needs-fix": proj.needs_fix,
+                  "reopen": proj.reopen, "comment": proj.comment}[args.action]
+            fn(args.case, author, args.note or "")
+            print(f"{args.case}: {STATE_TEXT[proj.case(args.case).state].lower()}")
+    except (ProjectError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _cmd_demo(args) -> int:
     from mivt_core.phantoms import demo_case, demo_dataset
 
@@ -169,6 +212,51 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--no-snapshots", action="store_true",
                    help="skip slice snapshots (also skipped when inputs are missing)")
     r.set_defaults(fn=_cmd_report)
+
+    from mivt_core.project import default_author
+
+    pj = sub.add_parser("project", help="labeling projects: versions and review decisions")
+    who = argparse.ArgumentParser(add_help=False)
+    who.add_argument("--author", default=default_author(),
+                     help="name recorded with versions and decisions (default: MIVT_AUTHOR "
+                          "or your user name)")
+    psub = pj.add_subparsers(dest="action", required=True)
+    _add = psub.add_parser
+
+    def add(name, **kw):
+        return _add(name, parents=[who], **kw)
+
+    psub.add_parser = add
+    pi = psub.add_parser("init", help="create a project for a data folder")
+    pi.add_argument("folder", help="new, empty project folder")
+    pi.add_argument("--data", required=True, help="data folder (one subfolder per case)")
+    pi.add_argument("--name", help="project name (default: the folder name)")
+    pi.add_argument("--profile", help="profile.toml for labels and thresholds (default: the "
+                                      "data folder's)")
+    pi.add_argument("--import-predictions", action="store_true",
+                    help="make each case's prediction its first version")
+    psub.add_parser("status", help="review state of every case").add_argument("folder")
+    psub.add_parser("import-predictions",
+                    help="make predictions the first version").add_argument("folder")
+    pa = psub.add_parser("add-version", help="save a mask as the case's next version")
+    pa.add_argument("folder")
+    pa.add_argument("case")
+    pa.add_argument("mask", help="NIfTI mask on the case's grid")
+    pa.add_argument("--tool", default="external", help="what made the mask (default: external)")
+    pa.add_argument("--note")
+    for action, text in (("submit", "submit the latest version for review"),
+                         ("accept", "accept a submitted case"),
+                         ("needs-fix", "send a submitted case back (needs --note)"),
+                         ("reopen", "reopen an accepted case (needs --note)"),
+                         ("comment", "add a comment (needs --note)")):
+        pr = psub.add_parser(action, help=text)
+        pr.add_argument("folder")
+        pr.add_argument("case")
+        pr.add_argument("--note", help="text recorded with the decision")
+    pe = psub.add_parser("export", help="write a CSV with one row per case")
+    pe.add_argument("folder")
+    pe.add_argument("--csv", required=True, help="output CSV")
+    pj.set_defaults(fn=_cmd_project)
 
     d = sub.add_parser("demo-data", help="write a synthetic demo case with known defects")
     d.add_argument("out", help="output directory")
