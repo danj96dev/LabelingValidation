@@ -172,7 +172,7 @@ decisions, is in `.impeccable/surfaces/label-mode.md`, and the chosen sketch is 
 ### Decisions made in L1
 
 - **Comments are a flat list per case**, in `reviews.jsonl` next to the decisions. The panel shows the newest
-  note. A full timeline of a case (all notes and versions) is planned with the version comparison view in L3.
+  note. A full timeline of a case (all notes and versions) was left out of L3 (see its decisions) until a need shows.
 - **Submitting does not lock a case.** Saving a new version after a submit or an accept makes the case *in
   progress* again, so whatever is reviewed is always the latest version.
 - **Reviewers do not paint in Review mode.** To change a mask, switch to Label mode (L2). Who may do what beyond
@@ -292,7 +292,8 @@ decisions, is in `.impeccable/surfaces/label-mode.md`, and the chosen sketch is 
 
 ## Open questions
 
-1. Which image types do the first customers have? This decides whether L4 (2D) comes before L3.
+1. ~~Which image types do the first customers have?~~ Settled by building both: L3 (volumes) and L4 (2D) are
+   done. Still open: whether multi-frame images (cine, video) or whole-slide pathology are needed.
 2. Is multi-user work (L8) needed by the first customers, or is a shared folder plus version control enough at first?
 3. Pre-labels: which models (customer-supplied ONNX, or our own)? And which server GPUs?
 4. Product name: `mivt` says "verification". Rename before external use?

@@ -25,6 +25,8 @@ uv sync --all-groups        # creates .venv with Python 3.12 and every dependenc
 uv run python -m mivt_desktop                 # launch the desktop app
 uv run python -m mivt_desktop --smoke-test    # self-test, writes smoke-out/smoke.json
 uv run mivt demo-data demo/                   # synthetic case with planted defects
+uv run mivt demo-data batch/ --cases 8        # a dataset (add --dicom for DICOM series, --images-only to label)
+uv run mivt demo-data images/ --2d            # 2D radiographs and colour photos
 uv run mivt verify demo/prediction.nii.gz --reference demo/reference.nii.gz --profile demo/profile.toml
 uv run mivt selfcheck                         # verify the demo case in a worker subprocess
 MIVT_SERVER_TOKEN=... uv run mivt-server      # remote processing server on 127.0.0.1:8765
@@ -44,5 +46,7 @@ packages/desktop/   mivt_desktop  PySide6 + VTK application
 packages/server/    mivt_server   remote processing server (FastAPI)
 tests/                            pytest suites
 build/nuitka/                     reproducible build script
+build/release/                    license gate, SBOM, requirement trace
+build/docs/                       guide screenshots and clips (see Build & release)
 docs/                             this site (Zensical)
 ```

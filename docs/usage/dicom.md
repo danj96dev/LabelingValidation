@@ -1,8 +1,8 @@
 # DICOM
 
 mivt reads DICOM image series directly, and exchanges masks as **DICOM SEG** with PACS, viewers and other
-labeling tools. Inside mivt, masks stay NIfTI, the same as for every other image type. SEG is the format at
-the edges: imported when it arrives, exported when labels leave.
+labeling tools. Inside mivt, masks of DICOM series stay NIfTI, the same as for other volumes. SEG is the
+format at the edges: imported when it arrives, exported when labels leave.
 
 !!! note "What is supported"
     Supported:

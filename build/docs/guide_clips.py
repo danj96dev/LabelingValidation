@@ -1,6 +1,6 @@
 """Record the short animated clips of the usage guides (animated WebP, no new dependency).
 
-Usage:  uv run python build/docs/guide_clips.py [verify|paint|grow|review|images|all]
+Usage:  uv run python build/docs/guide_clips.py [verify|paint|grow|compare|review|images|all]
 
 Each clip drives the real desktop app through one workflow on synthetic data, the way a person
 would: the pointer glides to what it clicks, strokes are painted point by point, and each key
@@ -440,6 +440,54 @@ class ImagesClip(ClipSession):
         yield from self.press("Ctrl+S", "save: v0002.seg.png", w.save_edits, wait=1500)
 
 
+def seed_compare_project(root: Path):
+    """Two cases whose predictions are imported as v0001."""
+    from mivt_core.project import Project
+
+    demo_dataset(root / "batch", n_cases=2)
+    proj = Project.create(root / "labels", root / "batch")
+    proj.import_predictions("annotator")
+    return proj.folder
+
+
+class CompareClip(ClipSession):
+    """labeling.md: correct a mask with the 3D brush, save v0002, compare it with v0001."""
+
+    name = "c06-compare"
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("case_001"))
+        yield
+        d = w.current.data
+        zs, ys, xs = np.nonzero(d.prediction == 1)
+        z, cy, cx = int(np.median(zs)), ys.mean(), xs.mean()
+        r = (xs.max() - xs.min()) / 2
+        w.set_position(d.to_mm((cx, cy, z)))
+        self.rec.start()
+        yield 700
+        yield from self.press("L", "Label mode", lambda: w.set_ui_mode("label"), wait=700)
+        yield from self.press("1", "label: sphere", lambda: w._digit(1), wait=400)
+        yield from self.press("B", "brush", lambda: w.set_tool("brush"), wait=400)
+        yield from self.press("D", "3D ball across slices",
+                              lambda: None if w.three_d else w._toggle_three_d(), wait=500)
+        w.label_panel.size_slider.setValue(14)
+        w.label_panel.overwrite.setChecked(False)
+        pts = [d.to_mm((cx + r * np.cos(a), cy + r * np.sin(a), z))
+               for a in np.linspace(-0.9, 0.9, 16)]
+        yield from self.stroke(AXIAL, pts, step_ms=60)
+        yield from self.press("Ctrl+S", "save as v0002", w.save_edits, wait=1000)
+        yield from self.press("L", "back to Review mode", lambda: w.set_ui_mode("review"),
+                              wait=900)
+        yield from self.click(w.review.btn_compare)
+        yield 2200
+        yield from self.glide(self.at(w.review.compare_table), 700)
+        yield 1800
+        yield from self.press("Esc", "stop comparing", w.end_compare, wait=1200)
+
+
 def run(kind: str) -> int:
     root = Path(tempfile.mkdtemp(prefix="mivt-clips-"))
     app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -456,6 +504,8 @@ def run(kind: str) -> int:
     elif kind in ("paint", "grow"):
         folder, guide = seed_paint_project(root)
         s = (PaintClip if kind == "paint" else GrowClip)(app, win, folder, guide)
+    elif kind == "compare":
+        s = CompareClip(app, win, seed_compare_project(root))
     elif kind == "review":
         s = ReviewClip(app, win, seed_project(root))
     else:
@@ -466,7 +516,8 @@ def run(kind: str) -> int:
 
 def main() -> int:
     kind = sys.argv[1] if len(sys.argv) > 1 else "all"
-    kinds = ["verify", "paint", "grow", "review", "images"] if kind == "all" else [kind]
+    kinds = (["verify", "paint", "grow", "compare", "review", "images"] if kind == "all"
+             else [kind])
     return max(run(k) for k in kinds)
 
 

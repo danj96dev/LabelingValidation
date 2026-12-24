@@ -4,9 +4,10 @@ For a guided tour with screenshots, see [a review session, step by step](walkthr
 adds review states, decisions and version history: see [labeling projects and review](projects.md).
 
 The desktop app is a review station for one dataset at a time. It shows the case queue on the left, four views in the
-middle (axial, sagittal, coronal and 3D) and the inspector on the right.
+middle (axial, sagittal, coronal and 3D) and the inspector on the right. A 2D image gets one large view instead
+([2D images](images-2d.md)).
 
-![The workstation after verifying a failing case](../assets/desktop-finding.png)
+![The workstation on a failing case, the crosshair on its worst boundary point](../assets/guide/05-finding.png)
 
 ## Open a dataset
 
@@ -15,7 +16,8 @@ uv run mivt demo-data demo-ds --cases 8     # synthetic cases with known defects
 uv run python -m mivt_desktop demo-ds        # or File ▸ Open folder… (Ctrl+O)
 ```
 
-The app accepts either one case folder or a folder whose subfolders are cases. Each case contains:
+The app accepts one case folder, a folder whose subfolders are cases, or a flat folder of 2D images with their masks
+in `masks/` ([2D images](images-2d.md#folder-layout)). Each case contains:
 
 | File | Names accepted | Required |
 |---|---|---|
@@ -23,8 +25,9 @@ The app accepts either one case folder or a folder whose subfolders are cases. E
 | Reference | `reference`, `ref`, `gt`, `ground_truth`, `groundtruth`, `truth` | no; Dice and distances need it |
 | Image | `image`, `img`, `ct`, `mri`, `volume`, or a DICOM series | no; the overlay is drawn on the mask alone |
 
-Masks must be NIfTI (`.nii` or `.nii.gz`). The image can be NIfTI or a DICOM series: DICOM files in the case
-folder itself, or in a subfolder named `image`, `ct`, `mri`, `dicom` or `series` (see [DICOM](dicom.md)). A case
+Masks are NIfTI (`.nii` or `.nii.gz`), or PNG, TIFF or BMP label images for 2D images. The image can be NIfTI, a
+2D image file (PNG, JPEG, TIFF, BMP) or a DICOM series: DICOM files in the case folder itself, or in a subfolder
+named `image`, `ct`, `mri`, `dicom` or `series` (see [DICOM](dicom.md)). A case
 needs an image or a prediction. If a `profile.toml` sits in the dataset folder, it sets the
 label names and thresholds ([profile reference](../reference/profile.md)). Without one, metrics are computed but no thresholds apply.
 
@@ -77,6 +80,8 @@ Press **F1** in the app for this list.
 | C, R, W | crosshair, reset views, reset window/level |
 | T | light / dark theme |
 | L | Label mode (projects only): paint and correct masks, see [Label a dataset](labeling.md#keys-in-label-mode) |
+| Ctrl+Enter, Ctrl+Shift+A, Ctrl+Shift+F, Ctrl+M | submit, accept, needs fix, comment (projects, see [review](projects.md#keys)) |
+| Ctrl+J | next case to review (projects) |
 
 In Label mode the number keys pick labels and **[ ]** change the brush size (with Grow: the tolerance).
 

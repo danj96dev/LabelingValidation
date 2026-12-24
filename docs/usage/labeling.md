@@ -267,6 +267,8 @@ To see what changed between two versions, for example after a correction, go to 
 **History**, the version before the latest is selected: click **Compare v0001 with v0002**, or
 double-click any older version. *Review ▸ Compare with previous version* does the same.
 
+![Clip: the sphere widened with the 3D brush, saved as v0002, then compared with v0001 and Esc](../assets/guide/clips/c06-compare.webp)
+
 ![Comparing two versions](../assets/guide/label/l14-compare.png)
 
 - The views switch to the agreement overlay. **Amber hatching** marks voxels added in the newer version,
