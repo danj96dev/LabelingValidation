@@ -40,7 +40,8 @@ def when(iso: str) -> str:
 
 def tool_text(tool: str) -> str:
     return {"import:prediction": "prediction", "external": "external file",
-            "dicom-seg": "DICOM SEG", "mivt-edit": "edited",
+            "dicom-seg": "DICOM SEG", "dicom-rtstruct": "DICOM RTSTRUCT",
+            "import:coco": "COCO", "mivt-edit": "edited",
             "mivt-edit:recovered": "edited (recovered)"}.get(
         tool, tool)
 

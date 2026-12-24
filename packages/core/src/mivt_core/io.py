@@ -37,34 +37,37 @@ def is_dicom_input(path: str | Path) -> bool:
     return Path(path).is_dir()
 
 
-def sha256_input(path: str | Path) -> tuple[str, int]:
-    """(sha256, bytes) of a file, or of a DICOM series folder (see dicom.series_sha256)."""
+def sha256_input(path: str | Path, series_uid: str | None = None) -> tuple[str, int]:
+    """(sha256, bytes) of a file, or of a DICOM series in a folder (the largest unless
+    `series_uid` is given; see dicom.series_sha256)."""
     p = Path(path)
     if p.is_dir():
         from mivt_core.dicom import series_sha256
 
-        return series_sha256(p)
+        return series_sha256(p, series_uid)
     return sha256_file(p), p.stat().st_size
 
 
-def read_image(path: str | Path) -> sitk.Image:
+def read_image(path: str | Path, series_uid: str | None = None) -> sitk.Image:
+    """An image file, or a DICOM series in a folder: the largest unless `series_uid` is
+    given."""
     p = Path(path)
     if p.is_dir():
         from mivt_core.dicom import read_series
 
-        return read_series(p)
+        return read_series(p, series_uid)
     return sitk.ReadImage(str(p))
 
 
 Grid = tuple[tuple, tuple, tuple, tuple]  # size, spacing, origin, direction
 
 
-def image_grid(path: str | Path) -> Grid:
+def image_grid(path: str | Path, series_uid: str | None = None) -> Grid:
     """Size, spacing, origin and direction without reading pixels (a DICOM series is read in
     full: GDCM computes its geometry from all instances)."""
     p = Path(path)
     if p.is_dir():
-        img = read_image(p)
+        img = read_image(p, series_uid)
         return img.GetSize(), img.GetSpacing(), img.GetOrigin(), img.GetDirection()
     r = sitk.ImageFileReader()
     r.SetFileName(str(p))
@@ -131,7 +134,7 @@ class ImageInfo:
         return float(spacing_xyz[0] * spacing_xyz[1])
 
 
-def image_info(path: str | Path, img: sitk.Image) -> ImageInfo:
+def image_info(path: str | Path, img: sitk.Image, series_uid: str | None = None) -> ImageInfo:
     """Facts about an input that the pixel grid alone does not tell."""
     p = Path(path)
     dims = 2 if img.GetDimension() == 2 or img.GetSize()[2] == 1 else 3
@@ -139,7 +142,7 @@ def image_info(path: str | Path, img: sitk.Image) -> ImageInfo:
     if p.is_dir():
         from mivt_core.dicom import display_facts
 
-        known, invert = display_facts(p)
+        known, invert = display_facts(p, series_uid)
         return ImageInfo(dims, comps, known or dims == 3, invert)
     return ImageInfo(dims, comps, not is_2d_file(p))
 
@@ -186,9 +189,9 @@ class Loaded:
     ref: FileRef
 
 
-def load(path: str | Path, role: str) -> Loaded:
+def load(path: str | Path, role: str, series_uid: str | None = None) -> Loaded:
     """Hash first, then read, so the hash describes exactly the bytes that were read."""
     p = Path(path)
-    sha, size = sha256_input(p)
-    ref = FileRef(role=role, path=str(p), sha256=sha, size_bytes=size)
-    return Loaded(image=read_image(p), ref=ref)
+    sha, size = sha256_input(p, series_uid)
+    ref = FileRef(role=role, path=str(p), sha256=sha, size_bytes=size, series_uid=series_uid)
+    return Loaded(image=read_image(p, series_uid), ref=ref)

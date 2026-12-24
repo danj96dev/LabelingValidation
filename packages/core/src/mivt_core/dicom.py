@@ -1,4 +1,4 @@
-"""DICOM: image series as case images, and DICOM SEG for masks.
+"""DICOM: image series as case images, DICOM SEG for masks, RTSTRUCT contours in.
 
 - A **series folder** holds the single-frame instances of one or more series. The largest
   series is used unless a series UID is given. Pixel data is read with SimpleITK (GDCM), the
@@ -6,6 +6,9 @@
 - **DICOM SEG** (labelmap-style masks) is written and read with highdicom. Frames are matched
   to source instances one to one: the mask is resampled onto the series grid first, and the
   grid check before that refuses masks that do not belong to the series.
+
+- **RT Structure Sets** (planar contours from radiotherapy planning) are read with pydicom
+  and filled slice by slice onto the series grid. They are imported, never written.
 
 Masks inside mivt stay NIfTI. SEG is an exchange format at the edges: export to PACS or
 viewers, import from tools that write SEG.
@@ -61,6 +64,7 @@ class SeriesInfo:
     modality: str = ""
     description: str = ""
     series_number: str = ""
+    slice_thickness: str = ""
 
     @property
     def summary(self) -> str:
@@ -82,6 +86,7 @@ def list_series(folder: str | Path) -> list[SeriesInfo]:
         info.modality = meta.get("modality", "")
         info.description = meta.get("description", "")
         info.series_number = meta.get("series_number", "")
+        info.slice_thickness = meta.get("slice_thickness", "")
         if info.modality == "SEG":
             continue
         out.append(info)
@@ -280,6 +285,180 @@ def read_seg(seg_path: str | Path, series_folder: str | Path,
     out = sitk.GetImageFromArray(arr)
     out.CopyInformation(grid)
     return out, labels
+
+
+# --- RTSTRUCT --------------------------------------------------------------------------------
+
+
+def file_modality(path: str | Path) -> str:
+    """The Modality of a DICOM file ("SEG", "RTSTRUCT", "CT", ...), or "" when unreadable."""
+    import pydicom
+
+    try:
+        ds = pydicom.dcmread(str(path), stop_before_pixels=True, specific_tags=["Modality"])
+    except Exception:  # noqa: BLE001 - any unreadable file is "not a DICOM object we know"
+        return ""
+    return str(ds.get("Modality", "")).strip().upper()
+
+
+@dataclass
+class RtRoi:
+    number: int
+    name: str
+    contours: int = 0      # closed planar contours filled
+    skipped: int = 0       # points, open contours: not areas
+
+
+def _fill_polygon(shape_yx: tuple[int, int], xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+    """Pixels whose centres lie inside the polygon (even-odd rule), in index coordinates
+    where pixel (i, j) has its centre at x = i, y = j. Scanline: one row at a time."""
+    out = np.zeros(shape_yx, bool)
+    x0, y0 = xs, ys
+    x1, y1 = np.roll(xs, -1), np.roll(ys, -1)
+    lo = max(int(np.ceil(ys.min())), 0)
+    hi = min(int(np.floor(ys.max())), shape_yx[0] - 1)
+    for row in range(lo, hi + 1):
+        y = float(row)
+        cross = (y0 <= y) != (y1 <= y)  # edges that span this row (half-open: no double count)
+        if not cross.any():
+            continue
+        xa = x0[cross] + (y - y0[cross]) * (x1[cross] - x0[cross]) / (y1[cross] - y0[cross])
+        xa.sort()
+        for a, b in zip(xa[0::2], xa[1::2], strict=False):
+            i0 = max(int(np.ceil(a)), 0)
+            i1 = min(int(np.ceil(b)) - 1, shape_yx[1] - 1)  # centres in [a, b)
+            if i1 >= i0:
+                out[row, i0:i1 + 1] = True
+    return out
+
+
+def read_rtstruct(rt_path: str | Path, series_folder: str | Path,
+                  series_uid: str | None = None, values: dict[str, int] | None = None
+                  ) -> tuple[sitk.Image, list[RtRoi], list[str]]:
+    """An RT Structure Set as a label image on the grid of its series.
+
+    Each closed planar contour is filled in its slice; contours of one ROI in the same slice
+    combine by the even-odd rule, so a contour inside another is a hole. ROI `i` gets the
+    value `values[name]` (else its position, from 1). Where ROIs overlap, the later one wins:
+    a mask holds one label per voxel. Returns the image, the ROIs and notes worth telling."""
+    import pydicom
+
+    ds = pydicom.dcmread(str(rt_path))
+    if str(ds.get("Modality", "")).upper() != "RTSTRUCT":
+        raise ValueError(f"{Path(rt_path).name} is not an RT Structure Set")
+    series = pick_series(series_folder, series_uid)
+    grid = read_series(series_folder, series.uid)
+    first = pydicom.dcmread(series.files[0], stop_before_pixels=True)
+    sop_uids = {str(pydicom.dcmread(f, stop_before_pixels=True).SOPInstanceUID)
+                for f in series.files}
+    ref_series, ref_sops, ref_for = set(), set(), set()
+    for fr in ds.get("ReferencedFrameOfReferenceSequence", []):
+        ref_for.add(str(fr.get("FrameOfReferenceUID", "")))
+        for st in fr.get("RTReferencedStudySequence", []):
+            for se in st.get("RTReferencedSeriesSequence", []):
+                ref_series.add(str(se.SeriesInstanceUID))
+    for rc in ds.get("ROIContourSequence", []):
+        for c in rc.get("ContourSequence", []):
+            for im in c.get("ContourImageSequence", []):
+                ref_sops.add(str(im.ReferencedSOPInstanceUID))
+    if not (series.uid in ref_series or ref_sops & sop_uids
+            or (not ref_series and not ref_sops
+                and str(first.get("FrameOfReferenceUID", "")) in ref_for)):
+        raise ValueError("this RT Structure Set does not reference the chosen series")
+
+    names = {int(r.ROINumber): str(r.get("ROIName", f"ROI {r.ROINumber}"))
+             for r in ds.get("StructureSetROISequence", [])}
+    arr = np.zeros(sitk.GetArrayViewFromImage(grid).shape, np.uint16)  # z, y, x
+    nz = arr.shape[0]
+    rois: list[RtRoi] = []
+    notes: list[str] = []
+    off_grid = 0
+    for pos, rc in enumerate(ds.get("ROIContourSequence", []), 1):
+        number = int(rc.ReferencedROINumber)
+        roi = RtRoi(number, names.get(number, f"ROI {number}"))
+        value = (values or {}).get(roi.name, pos)
+        layer = np.zeros(arr.shape, bool)
+        for c in rc.get("ContourSequence", []):
+            if str(c.get("ContourGeometricType", "")).upper() != "CLOSED_PLANAR":
+                roi.skipped += 1
+                continue
+            pts = np.asarray(c.ContourData, float).reshape(-1, 3)
+            idx = np.array([grid.TransformPhysicalPointToContinuousIndex(tuple(p))
+                            for p in pts])
+            k = int(round(float(idx[:, 2].mean())))
+            if np.abs(idx[:, 2] - k).max() > 0.25 or not 0 <= k < nz:
+                off_grid += 1  # not in a slice of this series (or outside it)
+                continue
+            layer[k] ^= _fill_polygon(arr.shape[1:], idx[:, 0], idx[:, 1])
+            roi.contours += 1
+        overlap = int((layer & (arr > 0)).sum())
+        if overlap:
+            notes.append(f"{roi.name} overlaps earlier structures in {overlap} voxels; "
+                         "it wins there")
+        arr[layer] = value
+        if roi.skipped:
+            notes.append(f"{roi.name}: {roi.skipped} point or open contours skipped "
+                         "(only closed contours are areas)")
+        rois.append(roi)
+    if off_grid:
+        notes.append(f"{off_grid} contours not in a slice of the series were skipped")
+    out = sitk.GetImageFromArray(arr)
+    out.CopyInformation(grid)
+    return out, rois, notes
+
+
+# --- pseudonymisation ------------------------------------------------------------------------
+
+# Free text that may name people or places, which dicognito leaves as is: emptied.
+FREE_TEXT = ("PatientComments", "ImageComments", "AdditionalPatientHistory", "StudyComments",
+             "RequestedProcedureComments", "InterpretationText", "DerivationDescription",
+             "PatientState", "MedicalAlerts", "Allergies", "EthnicGroup", "PatientAddress",
+             "CountryOfResidence", "RegionOfResidence", "InstitutionalDepartmentName",
+             "ReasonForStudy", "RequestingPhysician", "PerformedProcedureStepDescription")
+
+
+@dataclass
+class Pseudonymised:
+    files: list[Path]
+    original_patient_id: str
+    burned_in: int = 0     # instances that declare text burned into the pixels
+
+
+def pseudonymise_series(series_folder: str | Path, out: str | Path, pseudonym: str,
+                        seed: str, series_uid: str | None = None) -> Pseudonymised:
+    """Copy a series with patient identifiers removed or replaced (dicognito, then more):
+
+    - patient name and ID become `pseudonym`; other names, IDs, addresses and equipment
+      identifiers are replaced; dates and times shift by a fixed offset from `seed`;
+    - every UID is replaced consistently for a given `seed`, so references between objects
+      (series, study, a SEG on the series) still hold;
+    - private tags and free-text fields that may hold names (FREE_TEXT) are removed.
+
+    Pixel data is copied unchanged: text burned into the image is not found. Instances that
+    declare Burned In Annotation are counted so the caller can warn."""
+    import pydicom
+    from dicognito.anonymizer import Anonymizer
+
+    series = pick_series(series_folder, series_uid)
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    anon = Anonymizer(seed=seed)
+    files, original, burned = [], "", 0
+    for i, f in enumerate(series.files, 1):
+        ds = pydicom.dcmread(f)
+        original = original or str(ds.get("PatientID", ""))
+        if str(ds.get("BurnedInAnnotation", "")).upper() == "YES":
+            burned += 1
+        ds.remove_private_tags()
+        anon.anonymize(ds)
+        for key in FREE_TEXT:
+            if key in ds:
+                delattr(ds, key)
+        ds.PatientName, ds.PatientID = pseudonym, pseudonym
+        target = out / f"IM{i:04d}.dcm"
+        ds.save_as(target, enforce_file_format=True)
+        files.append(target)
+    return Pseudonymised(files, original, burned)
 
 
 def _version() -> str:

@@ -357,6 +357,52 @@ data. It brought out three things, fixed the same day:
 The recipe that works on real anatomy, documented in the guide: label the barrier first (the airway), then grow
 what shares its intensity (the lungs); the paint rule stops growth at the barrier.
 
+### L5 completion design (2026-12-24)
+
+The rest of L5, after the chest CT example. Lean: what a team needs to bring DICOM data in and take labels out.
+
+**Choosing a series.** A case folder with several series (two reconstruction kernels, a scout) opens the largest,
+as now. *Case ▸ Choose series…* lists the series (modality, description, series number, images) and switches. In
+a project the choice is stored in `mivt-project.toml` (`[series] <case> = "<series UID>"`) and refused once the
+case has versions, because the masks are on the old series' grid. Without a project the choice lasts for the
+session. `mivt project series FOLDER CASE [UID]` lists or sets it. The choice travels as a typed `series_uid` with
+the image (case, job input, result input), never encoded in a path, and the result records it.
+
+**RTSTRUCT import.** RT Structure Sets are planar contours in patient coordinates. Each contour is filled in its
+slice of the referenced series (even-odd, so a contour inside another one is a hole), and each ROI becomes a
+label: matched by name to the schema, new names added. `mivt dicom import-rtstruct` writes a NIfTI mask;
+`mivt project import-rtstruct` and the desktop add it as a version (tool `dicom-rtstruct`). Contours on slices
+the series does not have, or of other series, are refused with a message. No RTSTRUCT export: SEG is the
+export format.
+
+**Pseudonymised export.** `mivt project export-dicom OUT --pseudonymise` writes, per case, the series and the
+latest mask as SEG with patient identifiers removed or replaced: names and IDs become the case id, dates
+shift by a fixed number of days per project, UIDs are replaced consistently (so the SEG still references its
+series), private tags and free-text fields that may hold names are dropped. A key file mapping case ids to the
+original patient IDs is written only on request, outside `OUT`. Pixel data is not inspected: burned-in text is
+the user's responsibility, and the docs say so. Without `--pseudonymise` the export keeps the source
+attributes, as SEG export does now.
+
+### Decisions made while finishing L5 (2026-12-24)
+
+- **dicognito for de-identification** (MIT): it replaces names, IDs, UIDs, addresses and equipment, and shifts
+  dates, with a seed for repeatable results. A hand-written list of attributes would miss some. mivt adds what
+  it leaves alone: private tags, free text that may hold names, and patient name and ID set to the case id.
+  `PatientIdentityRemoved` is set only when the source declares no burned-in text (dicognito's rule).
+- **The seed is a project secret** (`pseudonym-seed.txt`), so a second export matches the first. It is never
+  exported. The key file of original IDs is opt-in and refused inside the export folder.
+- **Pseudonymised is the default in the desktop dialog**; the CLI needs `--pseudonymise` (explicit, as with
+  `--allow-upload`).
+- **RTSTRUCT values come from names.** The file is read first; labels are added to the schema only after it
+  was read without error, so a refused file changes nothing.
+- **The series choice is typed** (`series_uid` on case, job input and result input), not encoded in a path.
+  Real data showed folders with a thin and a thick series; the result records which one was verified.
+- **Real-scan check:** the pseudonymised export of the chest CT example takes about 7 s for 150 images, and
+  its SEG reads back onto the pseudonymised series.
+
+**Not in L5:** sending series to a server (L8), enhanced multi-frame images, RTSTRUCT export, a DICOM network
+(C-STORE, DICOMweb).
+
 ### Decisions made for DICOM (2026-12-23)
 
 - **Done before L2 at the user's request.** The milestones stay in their order otherwise.
@@ -369,8 +415,9 @@ what shares its intensity (the lungs); the paint rule stops growth at the barrie
   files carry the source's patient attributes, as the standard requires; pseudonymised export is still L5 work.
 - **Series are not sent to servers yet.** The refusal happens before any contact with the server. Upload of
   series needs a multi-file blob format; it belongs with L8.
-- **Synthetic DICOM for tests and docs** (`mivt demo-data --dicom`). Real sample series stay out of tests and
-  screenshots.
+- **Synthetic DICOM for tests and docs** (`mivt demo-data --dicom`). Real sample series stay out of tests. The
+  one exception, at the user's request (2026-12-24), is the [chest CT example](../usage/chest-ct.md): a public
+  CC BY series, attributed, kept out of the repository.
 
 ## Risks
 
@@ -391,7 +438,8 @@ what shares its intensity (the lungs); the paint rule stops growth at the barrie
 2. Is multi-user work (L8) needed by the first customers, or is a shared folder plus version control enough at first?
 3. Pre-labels: which models (customer-supplied ONNX, or our own)? And which server GPUs?
 4. Product name: `mivt` says "verification". Rename before external use?
-5. DICOM de-identification: do exports have to remove patient identifiers (likely yes for sharing training data)?
+5. ~~DICOM de-identification~~ Built in L5 as pseudonymised export. Still open: whether customers need
+   burned-in text removal (pixel OCR) or a certified de-identification profile.
 
 ## Status
 
@@ -404,7 +452,7 @@ Update this table at the end of every session.
 | L2 | done | Label mode: tool rail (pointer, brush, eraser, fill), label list (keys, eye, lock, add label, search), paint-over rule, undo/redo, save as version on the source grid, re-verify, autosave and recovery, unsaved-edits prompt; `mivt_core.labelops`; [guide with screenshots](../usage/labeling.md); requirements EDT-1..9. One brush move on 512×512×400 takes well under 10 ms (2026-12-23) |
 | L3 | done | fill between slices (I), Grow (G, 2D/3D, tolerance), 3D ball brush (D), intensity range for brush/eraser/fill (Shift+I, Sample), keep largest piece, remove small pieces, merge, clear; version comparison in the app (CHANGES, agreement overlay) and `mivt project compare`; [guide](../usage/labeling.md#5-label-faster); requirements EDT-10..15 (2026-12-23) |
 | L4 | done | 2D images: PNG, JPEG, TIFF, BMP and single DICOM images; flat image folders with `masks/`; colour display; one large view; pixel units (result schema 2, metric spec 2, `*_px` limits); 0/255 masks; PNG versions; `mivt demo-data --2d`; [guide](../usage/images-2d.md); requirements IMG-1..7. Multi-frame images not done (2026-12-24) |
-| L5 | in part | done 2026-12-23: DICOM series as case images (largest series when several), DICOM SEG export and import (desktop, CLI, projects), `mivt dicom`, [guide](../usage/dicom.md); requirements DCM-1..8. Open: series picker in the app, RTSTRUCT import, pseudonymised export, enhanced multi-frame images, sending series to a server |
+| L5 | done | DICOM series as case images (largest by default, *Choose series* and `mivt project series`), DICOM SEG export and import, RTSTRUCT import (`mivt dicom import-rtstruct`, add version), project export as series + SEG, pseudonymised with dicognito (`mivt project export-dicom --pseudonymise`, desktop dialog); [guide](../usage/dicom.md); requirements DCM-1..11. Not done: enhanced multi-frame, RTSTRUCT export, DICOM networking, series to a server (L8) (2026-12-24) |
 | L6 | done | `mivt_core.objects`, `mivt_core.coco`; object tools on the rail (X . P Shift+P), editing with the pointer, OBJECTS and TAGS panel, shared undo, objects in versions and recovery; verification (IoU and distance matching, precision, recall, tag agreement; result schema 3, `[objects]` profile rules), inspector and report tables; `mivt verify --objects`, `mivt project tag`, `export --objects`, `export-coco`, `import-coco`; demo objects; [guide](../usage/objects.md); requirements OBJ-1..7 (2026-12-24) |
 | L7 | not started | |
 | L8 | not started | |

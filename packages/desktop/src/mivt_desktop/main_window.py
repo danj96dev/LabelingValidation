@@ -570,6 +570,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         act(m, "Next finding", lambda: self.step_finding(1), ["N"])
         act(m, "Previous finding", lambda: self.step_finding(-1), ["Shift+N"])
+        m.addSeparator()
+        act(m, "Choose series…", self.choose_series)
 
         def keys_only(keys, slot):  # bound keys whose meaning depends on the mode
             a = QAction(self)
@@ -691,6 +693,7 @@ class MainWindow(QMainWindow):
             act(m, "Compare with previous version", self.compare_previous),
             act(m, "Next case to review", self.next_to_review, ["Ctrl+J"]),
             act(m, "Export review CSV…", self.export_csv),
+            act(m, "Export project as DICOM…", self.export_dicom),
         ]
 
         m = mb.addMenu("&Help")
@@ -916,17 +919,22 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{c.id}: {c.state.replace('_', ' ')}", 4000)
 
     def add_version_from_file(self):
-        """A mask made elsewhere (NIfTI, or DICOM SEG for a DICOM case) as the next version."""
+        """A mask made elsewhere (NIfTI; DICOM SEG or RTSTRUCT for a DICOM case) as the next
+        version. RTSTRUCT structures become labels by name, new names join the schema."""
         c = self._project_case()
         if c is None:
             return
         path, _ = QFileDialog.getOpenFileName(
             self, f"Add a version to {c.id}", str(c.ref.folder),
             "Masks (*.nii.gz *.nii *.dcm *.png *.tif *.tiff *.bmp);;NIfTI (*.nii.gz *.nii);;"
-            "DICOM SEG (*.dcm);;2D masks (*.png *.tif *.tiff *.bmp)")
+            "DICOM SEG or RTSTRUCT (*.dcm);;2D masks (*.png *.tif *.tiff *.bmp)")
         if not path:
             return
-        tool = "dicom-seg" if path.lower().endswith(".dcm") else "external"
+        tool = "external"
+        if path.lower().endswith(".dcm"):
+            from mivt_core.dicom import file_modality
+
+            tool = "dicom-rtstruct" if file_modality(path) == "RTSTRUCT" else "dicom-seg"
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             v = self.project.save_version(c.id, path, self.author, tool)
@@ -936,7 +944,9 @@ class MainWindow(QMainWindow):
             return
         QApplication.restoreOverrideCursor()
         self.reload_project()
-        self.statusBar().showMessage(f"{c.id}: saved {v.id}", 5000)
+        self._refresh_label_panel()  # an RTSTRUCT may have added labels
+        self.statusBar().showMessage(f"{c.id}: saved {v.id}" + (f" · {v.note}" if v.note else ""),
+                                     8000)
 
     def export_seg(self):
         """The mask on screen (a project's latest version, or the prediction) as DICOM SEG."""
@@ -963,7 +973,8 @@ class MainWindow(QMainWindow):
             else:
                 labels = [SegLabel(lab, self.label_name(lab))
                           for lab in self.current.data.labels]
-                write_seg(ref.prediction, ref.image, path, labels, creator=self.author)
+                write_seg(ref.prediction, ref.image, path, labels, creator=self.author,
+                          series_uid=ref.image_series)
         except (ProjectError, OSError, ValueError) as exc:
             QApplication.restoreOverrideCursor()
             QMessageBox.warning(self, "Export DICOM SEG", str(exc))
@@ -991,6 +1002,43 @@ class MainWindow(QMainWindow):
         if path:
             self.project.export_csv(path)
             self.statusBar().showMessage(f"CSV saved: {path}", 6000)
+
+    def export_dicom(self, out: str | None = None, pseudonymise: bool = True,
+                     accepted_only: bool = False) -> dict | None:
+        """Series and latest masks of the project's DICOM cases (asks unless `out` is
+        given)."""
+        from mivt_desktop.dicom_ui import ExportDicomDialog
+
+        if self.project is None:
+            return None
+        if out is None:
+            n = sum(1 for c in self.project.cases if c.versions and c.ref.image is not None
+                    and c.ref.image.is_dir())
+            start = str(self.project.folder.parent / f"{self.project.config.name}-dicom")
+            dlg = ExportDicomDialog(n, start, self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return None
+            out = dlg.folder.text().strip()
+            pseudonymise, accepted_only = dlg.pseudo.isChecked(), dlg.accepted_only.isChecked()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            s = self.project.export_dicom(out, pseudonymise=pseudonymise,
+                                          accepted_only=accepted_only, creator=self.author)
+        except (ProjectError, OSError, ValueError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Export project as DICOM", str(exc))
+            return None
+        QApplication.restoreOverrideCursor()
+        msg = f"{s['cases']} case(s) exported" + (" (pseudonymised)" if pseudonymise else "")
+        if s["burned_in"] or s["skipped"]:
+            lines = [msg + "."]
+            if s["burned_in"]:
+                lines.append("These cases declare text burned into the images, which was not "
+                             "removed: " + ", ".join(s["burned_in"]))
+            lines += s["skipped"]
+            self._inform("Export project as DICOM", "\n\n".join(lines))
+        self.statusBar().showMessage(msg, 6000)
+        return s
 
     # ============================================================== label mode
     def toggle_ui_mode(self):
@@ -1607,6 +1655,10 @@ class MainWindow(QMainWindow):
             self._submit([self.cases[row]])
         return True
 
+    def _inform(self, title: str, text: str) -> None:
+        """A message to read before going on (tests replace it)."""
+        QMessageBox.information(self, title, text)
+
     def _ask_leave(self, question: str) -> str:
         """save | discard | cancel. A method so tests can answer it."""
         box = QMessageBox(QMessageBox.Icon.Question, "Unsaved edits", question,
@@ -1617,6 +1669,50 @@ class MainWindow(QMainWindow):
         return {QMessageBox.StandardButton.Save: "save",
                 QMessageBox.StandardButton.Discard: "discard"}.get(
             QMessageBox.StandardButton(ans), "cancel")
+
+    def choose_series(self, uid: str | None = None) -> None:
+        """Pick the DICOM series of the current case (asks unless `uid` is given). Stored in
+        the project, else kept for this session."""
+        from mivt_core.dicom import list_series
+        from mivt_desktop.dicom_ui import SeriesDialog
+
+        if not 0 <= self.index < len(self.cases):
+            return
+        ref = self.cases[self.index]
+        if ref.image is None or not ref.image.is_dir():
+            self.statusBar().showMessage("This case's image is not a DICOM folder.", 4000)
+            return
+        series = list_series(ref.image)
+        if len(series) < 2:
+            self.statusBar().showMessage("This case's folder holds one image series.", 4000)
+            return
+        current = ref.image_series or series[0].uid
+        if uid is None:
+            locked = ""
+            if self.project is not None and self.project.case(ref.id).versions:
+                locked = ("This case has versions, made on the grid of the series in use, so "
+                          "its series can no longer change.")
+            dlg = SeriesDialog(series, current, locked, self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            uid = dlg.uid
+        if uid == current or not self._confirm_leave():
+            return
+        if self.project is not None:
+            try:
+                self.project.set_series(ref.id, uid)
+            except ProjectError as exc:
+                QMessageBox.warning(self, "Choose series", str(exc))
+                return
+            self.cases[self.index] = self.project.display_ref(ref.id)
+        else:
+            ref.image_series = None if uid == series[0].uid else uid
+        self.cache.pop(ref.id, None)
+        self.results.pop(ref.id, None)
+        self.queue.set_state(self.index, "none", None)
+        self.current, self.edit = None, None
+        target, self.index = self.index, -1
+        self.go_to(target)
 
     def _confirm_leave(self, question: str | None = None) -> bool:
         """True when it is fine to move on: nothing unsaved, saved now, or discarded."""
@@ -2167,7 +2263,8 @@ class MainWindow(QMainWindow):
                    prediction_objects=(str(ref.prediction_objects)
                                        if ref.prediction_objects else None),
                    reference_objects=(str(ref.reference_objects)
-                                      if ref.reference_objects else None))
+                                      if ref.reference_objects else None),
+                   image_series=ref.image_series)
 
     def verify_current(self):
         if self.cases:

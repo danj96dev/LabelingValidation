@@ -168,6 +168,74 @@ def write_dicom_series(img: sitk.Image, folder, *, patient_id: str = "MIVT-DEMO"
     return paths
 
 
+def write_rtstruct(series_folder, out, rois: list[tuple[str, list]], *,
+                   open_contours: dict[str, list] | None = None) -> None:
+    """A minimal RT Structure Set over a series written by `write_dicom_series`: `rois` is
+    [(name, [contour points (N, 3) in patient mm, ...])], each contour closed and planar.
+    `open_contours` adds OPEN_PLANAR contours by ROI name (to test that they are skipped)."""
+    from pathlib import Path
+
+    import pydicom
+    from pydicom.dataset import FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+
+    from mivt_core.dicom import pick_series
+
+    series = pick_series(series_folder)
+    first = pydicom.dcmread(series.files[0], stop_before_pixels=True)
+    images = [pydicom.dcmread(f, stop_before_pixels=True) for f in series.files]
+
+    def item(**kw):
+        d = pydicom.Dataset()
+        for k, v in kw.items():
+            setattr(d, k, v)
+        return d
+
+    rt_class = "1.2.840.10008.5.1.4.1.1.481.3"
+    meta = FileMetaDataset()
+    meta.MediaStorageSOPClassUID, meta.MediaStorageSOPInstanceUID = rt_class, generate_uid()
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds = pydicom.Dataset()
+    ds.file_meta = meta
+    ds.SOPClassUID, ds.SOPInstanceUID = rt_class, meta.MediaStorageSOPInstanceUID
+    ds.Modality = "RTSTRUCT"
+    for key in ("PatientName", "PatientID", "StudyInstanceUID", "StudyDate", "StudyTime"):
+        setattr(ds, key, first.get(key, ""))
+    ds.SeriesInstanceUID, ds.SeriesNumber = generate_uid(), 9800
+    ds.StructureSetLabel, ds.StructureSetDate, ds.StructureSetTime = "mivt", "20260101", "1200"
+    contour_images = Sequence([item(ReferencedSOPClassUID=im.SOPClassUID,
+                                    ReferencedSOPInstanceUID=im.SOPInstanceUID)
+                               for im in images])
+    ds.ReferencedFrameOfReferenceSequence = Sequence([item(
+        FrameOfReferenceUID=first.FrameOfReferenceUID,
+        RTReferencedStudySequence=Sequence([item(
+            ReferencedSOPClassUID="1.2.840.10008.3.1.2.3.1",
+            ReferencedSOPInstanceUID=first.StudyInstanceUID,
+            RTReferencedSeriesSequence=Sequence([item(
+                SeriesInstanceUID=first.SeriesInstanceUID,
+                ContourImageSequence=contour_images)]))]))])
+    ds.StructureSetROISequence = Sequence([
+        item(ROINumber=i, ReferencedFrameOfReferenceUID=first.FrameOfReferenceUID,
+             ROIName=name, ROIGenerationAlgorithm="MANUAL")
+        for i, (name, _) in enumerate(rois, 1)])
+    roi_contours = []
+    for i, (name, contours) in enumerate(rois, 1):
+        seq = [item(ContourGeometricType="CLOSED_PLANAR", NumberOfContourPoints=len(c),
+                    ContourData=[float(v) for v in np.asarray(c, float).ravel()])
+               for c in contours]
+        seq += [item(ContourGeometricType="OPEN_PLANAR", NumberOfContourPoints=len(c),
+                     ContourData=[float(v) for v in np.asarray(c, float).ravel()])
+                for c in (open_contours or {}).get(name, [])]
+        roi_contours.append(item(ReferencedROINumber=i, ROIDisplayColor=[255, 0, 0],
+                                 ContourSequence=Sequence(seq)))
+    ds.ROIContourSequence = Sequence(roi_contours)
+    ds.RTROIObservationsSequence = Sequence([
+        item(ObservationNumber=i, ReferencedROINumber=i, RTROIInterpretedType="ORGAN",
+             ROIInterpreter="") for i in range(1, len(rois) + 1)])
+    ds.save_as(Path(out), enforce_file_format=True)
+
+
 def demo_dataset(out_dir, n_cases: int = 8, seed: int = 0, dicom: bool = False,
                  images_only: bool = False) -> list:
     """Write a folder-per-case synthetic dataset plus a shared profile.toml. Returns case dirs.

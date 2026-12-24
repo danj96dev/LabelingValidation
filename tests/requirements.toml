@@ -242,6 +242,18 @@ text = "The app's description of a DICOM image never contains patient identifier
 area = "DICOM"
 text = "The CLI lists series, exports and imports DICOM SEG, and exits 2 on a refused request."
 
+[DCM-10]
+area = "DICOM"
+text = "An RT Structure Set is imported as a mask on its series: closed contours are filled in their slice (a contour inside another is a hole), open contours and contours off the series' slices are skipped with a note, and a structure set of another series is refused. In a project, structures match labels by name and new names are added."
+
+[DCM-11]
+area = "DICOM"
+text = "A project exports its DICOM cases as series plus SEG; pseudonymised, no exported file contains the patient's name, ID, private tags or identifying free text, UIDs and dates are replaced consistently so the SEG still references its series, a second export gives the same pseudonyms, and the key file of original IDs is written only on request and never inside the export."
+
+[DCM-9]
+area = "DICOM"
+text = "When a case folder holds several series, another than the largest can be chosen: verification reads, hashes and records the chosen series; a project stores the choice and refuses to change it once the case has versions; the desktop reloads the case with it."
+
 [EDT-1]
 area = "Editing"
 text = "Painting writes the active label only into background or its own voxels; with paint over it replaces other labels except locked ones. Erasing clears only the active label unless paint over is on. A locked active label is never changed."

@@ -47,15 +47,15 @@ def png_bytes(rgb: np.ndarray) -> bytes:
 # --- snapshots -------------------------------------------------------------------------------
 
 
-def _read_lps(path: str, mask: bool = True):
+def _read_lps(path: str, mask: bool = True, series_uid: str | None = None):
     """(array z, y, x [, rgb], spacing x, y, z) in display orientation. 2D images become one
     slice; colour stays colour; a MONOCHROME1 image is inverted like on screen."""
     import SimpleITK as sitk
 
     from mivt_core.io import as_volume, image_info, read_image, read_mask
 
-    img = read_mask(path)[0] if mask else read_image(path)
-    info = image_info(path, img)
+    img = read_mask(path)[0] if mask else read_image(path, series_uid)
+    info = image_info(path, img, series_uid)
     img = sitk.DICOMOrient(as_volume(img), "LPS")
     arr = sitk.GetArrayFromImage(img)
     if info.invert:
@@ -88,7 +88,9 @@ def snapshots(result: VerificationResult, max_px: int = 320) -> list[dict]:
             if ref.shape != pred.shape:
                 ref = None
         if paths.get("image") and Path(paths["image"]).exists():  # a file or a DICOM folder
-            image, _ = _read_lps(paths["image"], mask=False)
+            series = next((f.series_uid for f in result.provenance.inputs
+                           if f.role == "image"), None)
+            image, _ = _read_lps(paths["image"], mask=False, series_uid=series)
             if image.shape[:3] != pred.shape:
                 image = None
     except Exception:  # noqa: BLE001 - snapshots are best effort; the report still renders

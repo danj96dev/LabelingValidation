@@ -35,7 +35,8 @@ def _cmd_verify(args) -> int:
 
     req = verify_request(args.prediction, image=args.image, reference=args.reference,
                          profile=args.profile, prediction_objects=args.objects,
-                         reference_objects=args.reference_objects)
+                         reference_objects=args.reference_objects,
+                         image_series=args.series_uid)
     transfer = None
     if args.remote:
         import os
@@ -180,6 +181,18 @@ def _cmd_project(args) -> int:
                 from mivt_core.coco import export_objects_csv
 
                 print(f"objects: {export_objects_csv(proj, args.objects)}")
+        elif args.action == "series":
+            from mivt_core.dicom import list_series
+
+            c = proj.case(args.case)
+            if args.uid is not None or args.largest:
+                proj.set_series(args.case, None if args.largest else args.uid)
+            if c.ref.image is None or not Path(c.ref.image).is_dir():
+                raise ProjectError(f"{args.case}: the image is not a DICOM folder")
+            in_use = c.ref.image_series
+            for i, s in enumerate(list_series(c.ref.image)):
+                mark = "*" if s.uid == in_use or (in_use is None and i == 0) else " "
+                print(f"{mark} {s.uid}  {s.summary}")
         elif args.action == "tag":
             proj.set_tag(args.name, args.values.split(","), args.scope)
             values = ", ".join(proj.config.tags[args.name].values)
@@ -197,6 +210,19 @@ def _cmd_project(args) -> int:
                 print(f"coco: {args.file}")
         elif args.action == "compare":
             return _compare_versions(proj, args.case, args.old, args.new)
+        elif args.action == "export-dicom":
+            s = proj.export_dicom(args.out, pseudonymise=args.pseudonymise,
+                                  accepted_only=args.accepted, key=args.key, creator=author)
+            what = "pseudonymised " if args.pseudonymise else ""
+            print(f"{s['cases']} case(s) exported as {what}DICOM series + SEG in {s['out']}")
+            for line in s["skipped"]:
+                print(f"  {line}", file=sys.stderr)
+            if s["burned_in"]:
+                print(f"  warning: {len(s['burned_in'])} case(s) declare text burned into the "
+                      f"images, which is not removed: {', '.join(s['burned_in'])}",
+                      file=sys.stderr)
+            if args.key:
+                print(f"key (case -> original patient ID): {args.key}. Keep it private.")
         elif args.action == "export-seg":
             out = Path(args.out)
             out.mkdir(parents=True, exist_ok=True)
@@ -283,6 +309,17 @@ def _cmd_dicom(args) -> int:
             out = dicom.write_seg(args.mask, args.series, args.out, labels,
                                   series_uid=args.series_uid, creator=args.creator or "")
             print(f"seg: {out}")
+        elif args.action == "import-rtstruct":
+            import SimpleITK as sitk
+
+            img, rois, notes = dicom.read_rtstruct(args.rtstruct, args.series,
+                                                   series_uid=args.series_uid)
+            sitk.WriteImage(img, args.out, useCompression=True)
+            print(f"mask: {args.out}")
+            for pos, r in enumerate(rois, 1):
+                print(f"  {pos}: {r.name}  ({r.contours} contours)")
+            for n in notes:
+                print(f"  note: {n}")
         else:  # import-seg
             import SimpleITK as sitk
 
@@ -333,6 +370,8 @@ def build_parser() -> argparse.ArgumentParser:
     v = sub.add_parser("verify", help="verify a segmentation (optionally against a reference)")
     v.add_argument("prediction", help="label mask to verify (NIfTI)")
     v.add_argument("--image", help="intensity image the mask belongs to (grid check)")
+    v.add_argument("--series-uid", help="when --image is a DICOM folder with several series: "
+                                        "the one to use (default: the largest)")
     v.add_argument("--reference", help="reference label mask to compare against")
     v.add_argument("--profile", help="verification profile (TOML); default: no thresholds")
     v.add_argument("--objects", help="boxes, points, polygons and tags drawn on the image "
@@ -402,6 +441,11 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("folder")
     pe.add_argument("--csv", required=True, help="output CSV")
     pe.add_argument("--objects", metavar="CSV", help="also write one row per object here")
+    ps = psub.add_parser("series", help="list a case's DICOM series, or choose one")
+    ps.add_argument("folder")
+    ps.add_argument("case")
+    ps.add_argument("uid", nargs="?", help="the series to use (before the first version)")
+    ps.add_argument("--largest", action="store_true", help="back to the largest series")
     pt = psub.add_parser("tag", help="define a tag (or replace its values)")
     pt.add_argument("folder")
     pt.add_argument("name", help="letters, digits, _ and -")
@@ -420,6 +464,16 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument("case")
     pc.add_argument("old", nargs="?", help="older version (default: the one before NEW)")
     pc.add_argument("new", nargs="?", help="newer version (default: the latest)")
+    px = psub.add_parser("export-dicom", help="series and latest mask (SEG) of every "
+                         "DICOM case, optionally pseudonymised")
+    px.add_argument("folder")
+    px.add_argument("--out", required=True, help="new, empty output folder")
+    px.add_argument("--pseudonymise", action="store_true",
+                    help="remove or replace patient identifiers (the patient becomes the "
+                         "case id)")
+    px.add_argument("--key", help="with --pseudonymise: write case -> original patient ID "
+                                  "here (outside --out)")
+    px.add_argument("--accepted", action="store_true", help="accepted cases only")
     ps = psub.add_parser("export-seg",
                          help="write the latest version of every DICOM case as DICOM SEG")
     ps.add_argument("folder")
@@ -438,6 +492,12 @@ def build_parser() -> argparse.ArgumentParser:
     de.add_argument("--profile", help="profile.toml for label names")
     de.add_argument("--creator", help="content creator (Family^Given)")
     de.add_argument("--series-uid", help="which series, when the folder holds several")
+    dr = dsub.add_parser("import-rtstruct",
+                         help="convert an RT Structure Set to a NIfTI label mask")
+    dr.add_argument("rtstruct", help="RTSTRUCT file")
+    dr.add_argument("--series", required=True, help="folder of the referenced series")
+    dr.add_argument("--out", required=True, help="output NIfTI (.nii.gz)")
+    dr.add_argument("--series-uid", help="which series, when the folder holds several")
     dm = dsub.add_parser("import-seg", help="convert a DICOM SEG to a NIfTI label mask")
     dm.add_argument("seg", help="DICOM SEG file")
     dm.add_argument("--series", required=True, help="folder of the referenced series")

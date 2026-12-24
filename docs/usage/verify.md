@@ -62,7 +62,7 @@ and no scripts. It contains:
 | `labels[]` | per label: prediction and reference stats (voxels, `volume_ml` or `area_mm2`, components, bounding box) and `comparison` metrics (`*_mm`, or `*_px` without a pixel spacing) |
 | `objects[]` | per label and kind of [object](objects.md): counts, matched, `precision`, `recall`, `mean_iou` or `mean_distance` (empty without object files) |
 | `tags[]` | per tag: the predicted and reference value (case tags) or how many matched pairs agree (object tags) |
-| `provenance` | SHA-256 of every input, profile and profile hash, metric spec version, tool and library versions, platform, timestamps, limitations |
+| `provenance` | SHA-256 of every input (with `series_uid` when a DICOM series other than the largest was read), profile and profile hash, metric spec version, tool and library versions, platform, timestamps, limitations |
 
 Two runs on the same inputs produce identical results apart from timestamps; a test enforces this. Version 2 added
 `space` and the 2D fields, version 3 `objects` and `tags`. Results of versions 1 and 2 still load.

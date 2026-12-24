@@ -53,7 +53,7 @@ flowchart LR
 |---|---|
 | `mivt_core.io` | reading any input (files, DICOM folders), hashing, grids, `ImageInfo` (2D/3D, colour, units) |
 | `mivt_core.dataset` | finding cases in a folder: case folders, flat folders of 2D images |
-| `mivt_core.dicom` | DICOM series, single DICOM images, DICOM SEG export and import |
+| `mivt_core.dicom` | DICOM series, single DICOM images, DICOM SEG export and import, RTSTRUCT import, pseudonymisation |
 | `mivt_core.geometry`, `metrics`, `verify` | grid checks, the [metrics](../reference/metrics.md), one-case verification |
 | `mivt_core.report` | the self-contained HTML report |
 | `mivt_core.labelops` | editing operations: brush, fill, grow, interpolation, island removal, relabel |
@@ -66,3 +66,4 @@ flowchart LR
 | `mivt_desktop.editing` | the edit session: undo/redo, recovery file |
 | `mivt_desktop.main_window`, `viewers`, `panels`, `label_ui`, `review_ui` | the window, the VTK views and the side panels |
 | `mivt_desktop.objects_ui` | drawing and editing objects, the OBJECTS and TAGS panel |
+| `mivt_desktop.dicom_ui` | choosing a series, exporting a project as DICOM |

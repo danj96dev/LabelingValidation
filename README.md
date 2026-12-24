@@ -7,7 +7,8 @@ offline. Optionally, it can send jobs to a self-hosted mivt server, and only aft
 **Labeling:** paint and correct masks in the app: brush, eraser, fill, fill between slices, region growing, 3D brush, threshold painting, clean-up, undo, and version comparison ([Label a dataset](docs/usage/labeling.md)).
 **Labeling projects** keep every mask as a version and record review decisions (submit, needs fix, accept); see
 [projects and review](docs/usage/projects.md). **DICOM** series open as images, and masks go in and out as DICOM
-SEG; see [DICOM](docs/usage/dicom.md). **2D images** (PNG, JPEG, TIFF, X-rays, colour photos) open in one view,
+SEG, RT Structure Sets come in, and projects export pseudonymised series plus SEG for sharing; see
+[DICOM](docs/usage/dicom.md). **2D images** (PNG, JPEG, TIFF, X-rays, colour photos) open in one view,
 with sizes and distances in pixels when there is no pixel spacing; see [2D images](docs/usage/images-2d.md).
 **Objects and tags:** boxes, points, polygons and polylines, case and object tags, verified against reference objects
 and exchanged as COCO; see [Boxes, points and tags](docs/usage/objects.md).

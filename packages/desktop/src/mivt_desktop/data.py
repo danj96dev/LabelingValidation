@@ -46,8 +46,9 @@ def image_source(ref: CaseRef) -> str:
         series = list_series(ref.image)
         if not series:
             return "DICOM (no image series)"
-        more = f" · {len(series) - 1} more series not shown" if len(series) > 1 else ""
-        return f"DICOM {series[0].summary}{more}"
+        shown = next((s for s in series if s.uid == ref.image_series), series[0])
+        more = (f" · {len(series)} series (Case ▸ Choose series)" if len(series) > 1 else "")
+        return f"DICOM {shown.summary}{more}"
     if ref.image.name.lower().endswith((".nii", ".nii.gz")):
         return "NIfTI"
     return {".jpg": "JPEG", ".jpeg": "JPEG", ".tif": "TIFF", ".tiff": "TIFF"}.get(
@@ -163,7 +164,7 @@ def load_case(ref: CaseRef) -> CaseData:
     """Read, reorient and derive everything the views need. Runs off the UI thread."""
     if ref.prediction is None and ref.image is None:
         raise ValueError(f"case {ref.id} has neither an image nor a mask")
-    raw_image = read_image(ref.image) if ref.image is not None else None
+    raw_image = read_image(ref.image, ref.image_series) if ref.image is not None else None
     note = ""
     if ref.prediction is not None:
         raw, note = read_mask(ref.prediction)
@@ -171,7 +172,7 @@ def load_case(ref: CaseRef) -> CaseData:
     else:
         raw = raw_image
     info = image_info(ref.image if ref.image is not None else ref.prediction,
-                      raw_image if raw_image is not None else raw)
+                      raw_image if raw_image is not None else raw, ref.image_series)
     raw3 = as_volume(raw)  # 2D images are one-slice volumes from here on
     pred_img = _orient(raw3)
     raw_dir = np.array(raw3.GetDirection()).reshape(3, 3)

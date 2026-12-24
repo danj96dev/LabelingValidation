@@ -15,6 +15,7 @@ my-project/
       v0002.seg.nii.gz
       recovery.npz           unsaved edits from Label mode, only while there are some
   reviews.jsonl              decisions and comments for all cases
+  pseudonym-seed.txt         the secret behind pseudonymised exports, after the first one (keep private)
 ```
 
 Cases come from the data folder: one subfolder per case, the same layout as a
@@ -48,6 +49,9 @@ required = false
 [tags.quality]                        # optional: tags (see below)
 values = ["good", "blurry", "artifact"]
 scope = "case"
+
+[series]                              # optional: a DICOM series other than the largest
+"case_004" = "1.2.826.0.1.3680043.8.498.1234…"
 ```
 
 | Key | Default | Meaning |
@@ -63,6 +67,7 @@ scope = "case"
 | `labels.<value>.required` | `true` | whether every case must contain the label |
 | `tags.<name>.values` | | the values the tag may take |
 | `tags.<name>.scope` | `"case"` | `case`: one value per case. `object`: one value per object |
+| `series.<case>` | | the Series Instance UID to read from the case's DICOM folder. Set with *Case ▸ Choose series…* or `mivt project series`, only before the case's first version ([DICOM](../usage/dicom.md#choose-a-series)) |
 
 Tag names use letters, digits, `_` and `-`. `mivt project tag` defines a tag or replaces its values
 ([Boxes, points and tags](../usage/objects.md#tags)).
@@ -92,7 +97,9 @@ One JSON object per line, appended when a version is saved:
 | `note` | free text |
 | `objects` | the objects file, or `null`. A version saved without new objects keeps its parent's file name: files are never overwritten, so sharing one is safe |
 
-`tool` is `import:coco` for objects imported from COCO. A version that changes only objects copies the
+`tool` names where a version came from: `import:prediction`, `external` (a file), `dicom-seg`,
+`dicom-rtstruct`, `mivt-edit` (Label mode), `mivt-edit:recovered`, or `import:coco` for objects imported from
+COCO. A version that changes only objects copies the
 mask of the version before it (the same `sha256`); a case's first objects without a mask get an empty mask on the
 case's grid.
 

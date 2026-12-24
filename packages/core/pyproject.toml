@@ -11,6 +11,7 @@ dependencies = [
     "pydantic>=2.9",
     "pydicom>=3.0",
     "highdicom>=0.25",
+    "dicognito>=0.17",
 ]
 
 [project.scripts]

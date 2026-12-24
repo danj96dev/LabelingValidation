@@ -91,6 +91,18 @@ wheels = [
 ]
 
 [[package]]
+name = "dicognito"
+version = "0.19.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydicom" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f0/cc/07f509cdd2a923d5d82b3df666da198a3bbdb07b28e272e182afb2cc10cb/dicognito-0.19.1.tar.gz", hash = "sha256:9f825e90e0d717ce0041cb256368e14fe78ae3da3ddcd1d7e6b29f3cb4093996", size = 183394, upload-time = "2026-11-21T21:50:53.329Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/98/47/5df38f32e19836b517a5c60491f28d2a69116734c4a40072a8302e052f6b/dicognito-0.19.1-py3-none-any.whl", hash = "sha256:3b1b53269189e132981b17b1874decc95e69332dd54b741f6ebf91a3b88f74f2", size = 42710, upload-time = "2026-11-21T21:50:52.186Z" },
+]
+
+[[package]]
 name = "fastapi"
 version = "0.168.4"
 source = { registry = "https://pypi.org/simple" }
@@ -388,6 +400,7 @@ name = "mivt-core"
 version = "0.1.0"
 source = { editable = "packages/core" }
 dependencies = [
+    { name = "dicognito" },
     { name = "highdicom" },
     { name = "nibabel" },
     { name = "numpy" },
@@ -399,6 +412,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "dicognito", specifier = ">=0.17" },
     { name = "highdicom", specifier = ">=0.25" },
     { name = "nibabel", specifier = ">=5.3" },
     { name = "numpy", specifier = ">=2.0" },

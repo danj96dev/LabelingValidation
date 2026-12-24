@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 import SimpleITK as sitk
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -77,6 +78,8 @@ class ProjectConfig(_Model):
     review: ReviewPolicy = ReviewPolicy()
     labels: dict[int, LabelDef] = Field(default_factory=dict)
     tags: dict[str, TagDef] = Field(default_factory=dict)
+    series: dict[str, str] = Field(default_factory=dict, description="case id -> the DICOM "
+                                   "series UID to use, when not the largest in the folder")
 
     @field_validator("tags")
     @classmethod
@@ -205,6 +208,10 @@ def dump_config(cfg: ProjectConfig) -> str:
         values = ", ".join(_toml_str(v) for v in tag.values)
         lines += ["", f"[tags.{name}]", f"values = [{values}]",
                   f"scope = {_toml_str(tag.scope)}"]
+    if cfg.series:
+        lines += ["", "[series]"]
+        lines += [f"{_toml_str(case)} = {_toml_str(uid)}"
+                  for case, uid in sorted(cfg.series.items())]
     return "\n".join(lines) + "\n"
 
 
@@ -283,6 +290,7 @@ class Project:
         events = _read_jsonl(self.reviews_path, ReviewEvent, self.warnings)
         self.cases = []
         for ref in refs:
+            ref.image_series = self.config.series.get(ref.id)
             versions = _read_jsonl(self.case_dir(ref.id) / "history.jsonl", Version,
                                    self.warnings)
             self.cases.append(ProjectCase(ref, versions, [e for e in events
@@ -316,7 +324,8 @@ class Project:
             objs = (self.case_dir(case_id) / c.latest.objects) if c.latest.objects else None
         return CaseRef(id=c.id, folder=c.ref.folder, image=c.ref.image, prediction=pred,
                        reference=c.ref.reference, prediction_objects=objs,
-                       reference_objects=c.ref.reference_objects)
+                       reference_objects=c.ref.reference_objects,
+                       image_series=c.ref.image_series)
 
     def counts(self) -> dict[str, int]:
         out = dict.fromkeys(STATES, 0)
@@ -357,6 +366,30 @@ class Project:
             raise ProjectError(f"tag {name!r}: {msg}") from exc
         self._write_config(cfg)
 
+    def set_series(self, case_id: str, uid: str | None) -> None:
+        """Use the DICOM series `uid` for the case (None: back to the largest). Refused once
+        the case has versions: their masks are on the grid of the series they were made on."""
+        from mivt_core.dicom import list_series
+
+        c = self.case(case_id)
+        if c.ref.image is None or not Path(c.ref.image).is_dir():
+            raise ProjectError(f"{case_id}: the image is not a DICOM folder")
+        series = list_series(c.ref.image)
+        if uid is not None and uid not in {s.uid for s in series}:
+            raise ProjectError(f"{case_id}: no series {uid} in its folder")
+        if uid == series[0].uid:
+            uid = None  # the largest is the default: nothing to store
+        if uid == c.ref.image_series:
+            return
+        if c.versions:
+            raise ProjectError(f"{case_id} has versions on the grid of its current series; "
+                               "the series can only change before the first version")
+        chosen = {k: v for k, v in self.config.series.items() if k != case_id}
+        if uid is not None:
+            chosen[case_id] = uid
+        self._write_config(self.config.model_copy(update={"series": chosen}))
+        c.ref.image_series = uid
+
     def _write_config(self, cfg: ProjectConfig) -> None:
         path = self.folder / PROJECT_FILE
         tmp = path.with_name(path.name + ".part")
@@ -379,7 +412,7 @@ class Project:
             self._check_objects(objects)
         mask = Path(mask)
         name = mask.name.lower()
-        if name.endswith(".dcm"):  # DICOM SEG: convert onto the case's series first
+        if name.endswith(".dcm"):  # DICOM SEG or RTSTRUCT: convert onto the case's series
             return self._save_seg(c, mask, author, tool, note, objects)
         if name.endswith((".tif", ".tiff", ".bmp")):  # 2D masks are kept as PNG
             import tempfile
@@ -393,7 +426,7 @@ class Project:
                                "images (.png) or DICOM SEG (.dcm)")
         grid_src = c.ref.image or c.ref.prediction
         if grid_src is not None:
-            why = grid_difference(image_grid(mask), image_grid(grid_src))
+            why = grid_difference(image_grid(mask), image_grid(grid_src, c.ref.image_series))
             if why:
                 raise ProjectError(f"mask is not on the case grid ({why})")
         n = len(c.versions) + 1
@@ -440,7 +473,7 @@ class Project:
                                      objects)
         if c.ref.image is None:
             raise ProjectError(f"{case_id}: no image to put objects on")
-        img = read_image(c.ref.image)
+        img = read_image(c.ref.image, c.ref.image_series)
         empty = sitk.Image(img.GetSize(), sitk.sitkUInt8)
         empty.CopyInformation(img)
         with tempfile.TemporaryDirectory() as tmp:
@@ -469,12 +502,15 @@ class Project:
                   note: str, objects: ObjectSet | None = None) -> Version:
         import tempfile
 
-        from mivt_core.dicom import read_seg
+        from mivt_core.dicom import file_modality, read_seg
 
         if c.ref.image is None or not Path(c.ref.image).is_dir():
-            raise ProjectError("a DICOM SEG needs the case image to be a DICOM series")
+            raise ProjectError("a DICOM SEG or RTSTRUCT needs the case image to be a DICOM "
+                               "series")
+        if file_modality(seg) == "RTSTRUCT":
+            return self._save_rtstruct(c, seg, author, tool, note, objects)
         try:
-            img, _labels = read_seg(seg, c.ref.image)
+            img, _labels = read_seg(seg, c.ref.image, c.ref.image_series)
         except ValueError as exc:
             raise ProjectError(str(exc)) from exc
         with tempfile.TemporaryDirectory() as tmp:
@@ -482,6 +518,110 @@ class Project:
             sitk.WriteImage(img, str(nii), useCompression=True)
             return self.save_version(c.id, nii, author, tool,
                                      note or f"from DICOM SEG {seg.name}", objects)
+
+    def _save_rtstruct(self, c: ProjectCase, rt: Path, author: str, tool: str, note: str,
+                       objects: ObjectSet | None = None) -> Version:
+        """Contours to a mask: ROIs match schema labels by name (case ignored); ROIs with
+        contours and a new name are added to the schema, after the file was read."""
+        import tempfile
+
+        from mivt_core.dicom import read_rtstruct
+
+        try:
+            img, rois, notes = read_rtstruct(rt, c.ref.image, c.ref.image_series)
+        except ValueError as exc:
+            raise ProjectError(str(exc)) from exc
+        drawn = [(pos, r) for pos, r in enumerate(rois, 1) if r.contours]
+        if not drawn:
+            raise ProjectError(f"{rt.name} has no closed contours on this series")
+        by_name = {d.name.lower(): v for v, d in self.config.labels.items()}
+        lut = np.zeros(len(rois) + 1, np.uint16)
+        for pos, r in drawn:
+            value = by_name.get(r.name.strip().lower())
+            if value is None:
+                value = self.add_label(r.name.strip() or f"ROI {r.number}")
+                by_name[r.name.strip().lower()] = value
+            lut[pos] = value
+        arr = lut[sitk.GetArrayFromImage(img)]
+        out = sitk.GetImageFromArray(arr.astype(np.uint8 if arr.max() < 256 else np.uint16))
+        out.CopyInformation(img)
+        text = note or f"from RTSTRUCT {rt.name}"
+        if notes:
+            text += " (" + "; ".join(notes) + ")"
+        if tool in ("dicom-seg", "external"):
+            tool = "dicom-rtstruct"
+        with tempfile.TemporaryDirectory() as tmp:
+            nii = Path(tmp) / "rtstruct.nii.gz"
+            sitk.WriteImage(out, str(nii), useCompression=True)
+            return self.save_version(c.id, nii, author, tool, text, objects)
+
+    def pseudonym_seed(self) -> str:
+        """The project's secret for pseudonymised exports, made on first use: the same seed
+        gives the same replacement UIDs and date shift, so a second export matches the
+        first. It stays in the project folder and never goes into an export."""
+        import secrets
+
+        path = self.folder / "pseudonym-seed.txt"
+        if not path.is_file():
+            path.write_text(secrets.token_hex(16) + "\n", encoding="utf-8")
+        return path.read_text(encoding="utf-8").strip()
+
+    def export_dicom(self, out: str | Path, *, pseudonymise: bool = False,
+                     accepted_only: bool = False, key: str | Path | None = None,
+                     creator: str = "") -> dict:
+        """Every DICOM case with a version: its series and its latest mask as DICOM SEG, in
+        `out/<case>/`. With `pseudonymise`, patient identifiers are removed or replaced and
+        the patient becomes the case id (see dicom.pseudonymise_series); `key` then gets a
+        CSV of case id and original patient ID, and must lie outside `out`."""
+        import csv
+        import shutil
+
+        from mivt_core.dicom import SegLabel, pick_series, pseudonymise_series, write_seg
+
+        out = Path(out).absolute()
+        if key is not None:
+            key = Path(key).absolute()
+            if not pseudonymise:
+                raise ProjectError("a key file only makes sense with pseudonymisation")
+            if out == key.parent or out in key.parents:
+                raise ProjectError("the key file must not be inside the export folder")
+        if out.exists() and any(out.iterdir()):
+            raise ProjectError(f"{out} is not empty; choose a new folder")
+        seed = self.pseudonym_seed() if pseudonymise else ""
+        labels = [SegLabel(v, d.name, d.color) for v, d in self.config.labels.items()]
+        summary = {"cases": 0, "skipped": [], "burned_in": [], "out": str(out)}
+        rows = []
+        for c in self.cases:
+            if not c.versions or (accepted_only and c.state != "accepted"):
+                continue
+            if c.ref.image is None or not Path(c.ref.image).is_dir():
+                summary["skipped"].append(f"{c.id}: the image is not DICOM")
+                continue
+            case_out = out / c.id
+            series_out = case_out / "series"
+            if pseudonymise:
+                res = pseudonymise_series(c.ref.image, series_out, c.id, seed, c.ref.image_series)
+                rows.append((c.id, res.original_patient_id))
+                if res.burned_in:
+                    summary["burned_in"].append(c.id)
+            else:
+                series_out.mkdir(parents=True)
+                for f in pick_series(c.ref.image, c.ref.image_series).files:
+                    shutil.copy2(f, series_out / f.name)
+            desc = f"{self.config.name} {c.id}"
+            try:
+                write_seg(self.version_path(c.id), series_out, case_out / f"{c.id}-seg.dcm",
+                          labels, creator=creator, description=desc)
+            except ValueError as exc:  # an empty mask: the series alone is still useful
+                summary["skipped"].append(f"{c.id}: no SEG ({exc})")
+            summary["cases"] += 1
+        if key is not None:
+            key.parent.mkdir(parents=True, exist_ok=True)
+            with open(key, "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(["case", "original_patient_id"])
+                w.writerows(rows)
+        return summary
 
     def export_seg(self, case_id: str, out: str | Path, version_id: str | None = None,
                    creator: str = "") -> Path:
@@ -494,7 +634,8 @@ class Project:
         labels = [SegLabel(v, d.name, d.color) for v, d in self.config.labels.items()]
         try:
             return write_seg(self.version_path(case_id, version_id), c.ref.image, out, labels,
-                             creator=creator, description=f"{self.config.name} {c.id}")
+                             series_uid=c.ref.image_series, creator=creator,
+                             description=f"{self.config.name} {c.id}")
         except ValueError as exc:
             raise ProjectError(str(exc)) from exc
 

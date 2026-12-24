@@ -35,6 +35,7 @@ class DataRef(_Model):
 
     path: str
     sha256: str | None = None
+    series_uid: str | None = None  # a DICOM folder with several series: which one
 
 
 class InputSpec(_Model):
@@ -157,7 +158,9 @@ def _verify_case(req: JobRequest, ctx: Context) -> dict:
     result = verify_case(path["prediction"], image=path.get("image"),
                          reference=path.get("reference"), profile=profile,
                          prediction_objects=path.get("prediction_objects"),
-                         reference_objects=path.get("reference_objects"))
+                         reference_objects=path.get("reference_objects"),
+                         image_series=req.inputs["image"].series_uid
+                         if "image" in req.inputs else None)
     result.provenance.provider = ctx.provider
     ctx.progress(1.0, f"verdict {result.verdict}")
     return json.loads(result.model_dump_json())
@@ -205,7 +208,8 @@ register(Operation(
 
 
 def verify_request(prediction, *, image=None, reference=None, profile=None,
-                   prediction_objects=None, reference_objects=None) -> JobRequest:
+                   prediction_objects=None, reference_objects=None,
+                   image_series: str | None = None) -> JobRequest:
     """Convenience: the JobRequest for verification.verify_case from plain paths."""
     inputs = {"prediction": DataRef(path=str(prediction))}
     for key, val in (("image", image), ("reference", reference), ("profile", profile),
@@ -213,6 +217,8 @@ def verify_request(prediction, *, image=None, reference=None, profile=None,
                      ("reference_objects", reference_objects)):
         if val is not None:
             inputs[key] = DataRef(path=str(val))
+    if image_series is not None and "image" in inputs:
+        inputs["image"].series_uid = image_series
     return JobRequest(operation=VERIFY.descriptor.id, operation_version=VERIFY.descriptor.version,
                       inputs=inputs)
 
@@ -240,7 +246,7 @@ def run_job(req: JobRequest, ctx: Context) -> dict:
 
     op = validate(req)
     for key, ref in req.inputs.items():
-        if ref.sha256 is not None and sha256_input(ref.path)[0] != ref.sha256:
+        if ref.sha256 is not None and sha256_input(ref.path, ref.series_uid)[0] != ref.sha256:
             raise ValueError(f"input {key!r} does not match its sha256: {ref.path}")
     return op.run(req, ctx)
 

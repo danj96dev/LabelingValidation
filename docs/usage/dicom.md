@@ -8,13 +8,16 @@ format at the edges: imported when it arrives, exported when labels leave.
     Supported:
 
     - single-frame image series (CT, MR, PET, …), including oblique orientations;
-    - several series in one folder (the largest one is used);
+    - several series in one folder: the largest is used, and you can choose another;
     - DICOM SEG export and import (labelmap), in the desktop, the CLI and projects;
+    - RT Structure Set (RTSTRUCT) import: contours become a mask;
+    - exporting a project as series plus SEG, optionally pseudonymised for sharing;
     - single DICOM images (X-ray and the like) as [2D images](images-2d.md).
 
-    Not yet supported: choosing between series in the app, RTSTRUCT import, pseudonymised exports and multi-frame
-    images (ultrasound cine, enhanced multi-frame). See the [labeling plan](../architecture/labeling-plan.md),
-    milestone L5.
+    Not supported: multi-frame images (ultrasound cine, enhanced multi-frame), RTSTRUCT export, and DICOM
+    networking (C-STORE, DICOMweb). See the [labeling plan](../architecture/labeling-plan.md).
+
+For a worked example on a real CT series, see [a chest CT](chest-ct.md).
 
 The screenshots use synthetic DICOM series. You can make the same data:
 
@@ -57,7 +60,21 @@ description and number of images. Patient identifiers are never shown in the app
 
 ![The status bar names the series](../assets/guide/dicom/d02-status.png)
 
-If a folder holds more than one series, the status bar adds "*n more series not shown*".
+### Choose a series
+
+A folder can hold several series of the same study: a thin and a thick reconstruction, two kernels, a scout. The
+largest is used. To use another, choose *Case ▸ Choose series…*:
+
+![The series of a case folder, largest first](../assets/guide/dicom/d05-series.png){ width="560" }
+
+The status bar names the series in use and how many the folder holds:
+
+![The thick series in use, and 2 series in the folder](../assets/guide/dicom/d06-series-status.png)
+
+In a project the choice is saved in `mivt-project.toml` (`[series]`), so verification, exports and the other
+people on the project use the same series. The choice can change only until the case's first version: masks
+are saved on the grid of the series they were drawn on. Without a project, the choice lasts until the app
+closes. Verification results record the series they read (`series_uid` in the inputs).
 
 ### Export a mask as DICOM SEG
 
@@ -78,6 +95,58 @@ case's series and saved as the next version. A SEG that references a different s
 
 ![The history names the SEG as the source](../assets/guide/dicom/d04-history.png){ width="340" }
 
+### Import RT Structure Sets
+
+Contours from a radiotherapy planning system or another contouring tool come as an RT Structure Set
+(RTSTRUCT). Add one the same way, with *File ▸ Add version from file…*:
+
+- Each closed contour is filled in its slice: a pixel belongs to the structure when its centre lies inside.
+  A contour inside another one of the same structure is a hole.
+- Structures become labels by name, ignoring case ("Sphere" matches the label `sphere`). A structure with a new
+  name is added to the label schema.
+- Where two structures overlap, the later one in the file wins, since a mask holds one label per voxel. The
+  version note says where that happened.
+- Point and open contours are not areas: they are skipped, and the note says so. So are contours that do not
+  lie in a slice of the series.
+- A structure set that references another series is refused.
+
+![The history names RTSTRUCT as the source](../assets/guide/dicom/d07-rtstruct-history.png){ width="340" }
+
+Contours are drawn on a continuous outline, masks on pixels, so an imported structure differs from the
+planning system's own filling by up to half a pixel along the edge.
+
+### Export a project for sharing
+
+*Review ▸ Export project as DICOM…* writes every DICOM case with a version as its series and its latest mask as
+SEG, one folder per case. This is the form most training pipelines and viewers read.
+
+![Export, pseudonymised by default](../assets/guide/dicom/d08-export.png){ width="520" }
+
+With *Remove patient identifiers* (on by default) the export is **pseudonymised**:
+
+- The patient's name and ID become the case id.
+- Other names, IDs, addresses, institution and device identifiers are replaced, using
+  [dicognito](https://github.com/blairconrad/dicognito).
+- Dates and times move back by the same number of days, between 2 and 24 months, for every case. Intervals
+  between dates are kept.
+- Every UID is replaced, consistently, so the SEG still references its series and the series still belong to
+  their study.
+- Private tags and free-text fields that may hold names (comments, history, reasons for the study) are
+  removed.
+- The same project always gives the same replacements. A secret in the project folder
+  (`pseudonym-seed.txt`) makes this so; it never goes into an export, and anyone who has it together with
+  the original files can link the two.
+
+!!! warning "What pseudonymisation does not do"
+    - **Pixels are not inspected.** Text burned into an image (names on a scanned form, a screenshot, some
+      ultrasound and X-ray images) stays. The export reports cases whose files declare burned-in text. Check
+      such images yourself.
+    - Age, sex, size and weight are kept, because they are often needed for research. Faces can be rebuilt from
+      head CT and MR. Whether an export counts as anonymous under your rules (GDPR, HIPAA) is a decision for
+      your data protection officer, not for the tool.
+
+On the command line, `--key FILE` also writes a CSV of case id and original patient ID, to link results
+back later. Keep it private and away from the export: a key inside the export folder is refused.
 ## On the command line
 
 ```sh
@@ -94,12 +163,24 @@ mivt dicom import-seg from-pacs-seg.dcm --series ct-batch/case_001/image --out m
 # verify against a DICOM image (the image is a folder)
 mivt verify mask.nii.gz --image ct-batch/case_001/image --reference ref.nii.gz
 
-# projects: add a SEG as a version, export versions as SEG
+# RTSTRUCT -> NIfTI mask on the series grid (prints the structures and any notes)
+mivt dicom import-rtstruct plan-rtstruct.dcm --series ct-batch/case_003/image --out mask.nii.gz
+
+# projects: add a SEG or RTSTRUCT as a version, export versions as SEG
 mivt project add-version ct-labeling case_002 corrected-seg.dcm --tool dicom-seg
+mivt project add-version ct-labeling case_003 plan-rtstruct.dcm
 mivt project export-seg ct-labeling --out segs/ --accepted
+
+# projects: list a case's series (* = in use), or choose one before the first version
+mivt project series ct-labeling case_004
+mivt project series ct-labeling case_004 1.2.826.0.1.3680043.8.498.1234…
+mivt project series ct-labeling case_004 --largest
+
+# projects: series + SEG per case, pseudonymised, with a private key file
+mivt project export-dicom ct-labeling --out share/ --pseudonymise --key ~/private/key.csv
 ```
 
-`--series-uid` picks a series other than the largest. Commands exit with code 2 on a refused request, for
+`--series-uid` picks a series other than the largest (also for `mivt verify --image`). Commands exit with code 2 on a refused request, for
 example a mask that is not on the series grid, or a SEG of another series.
 
 ## How it works
@@ -115,11 +196,15 @@ example a mask that is not on the series grid, or a SEG of another series.
   it.
 - **SEG import:** frames are matched to source instances by SOP Instance UID, so the order of files does not
   matter.
+- **RTSTRUCT import:** contour points (patient mm) are turned into image indices of the series and filled one
+  row at a time. pydicom reads the file; no other library is involved.
 
 ## Limits
 
 - **Remote processing:** DICOM series are not sent to a server. A remote verification with a DICOM image is
   refused before anything is sent. Verify locally, or convert the image to NIfTI.
 - **Enhanced (multi-frame) images** and 2D images are not tested yet.
-- **Export privacy:** exported SEG files contain the source's patient attributes. Pseudonymised export is
-  planned (L5).
+- **Export privacy:** a SEG exported on its own (*Export mask as DICOM SEG*) carries the source's patient
+  attributes. For sharing, use *Export project as DICOM* with pseudonymisation.
+- **RTSTRUCT** is imported only. Contours must lie in slices of the series. Oblique contours that cut across
+  slices are skipped.

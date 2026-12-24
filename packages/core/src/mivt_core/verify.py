@@ -85,10 +85,10 @@ def environment() -> dict[str, str]:
     }
 
 
-def _load_checked(path, role, profile: Profile, findings: list[Finding]
-                  ) -> tuple[Loaded, ImageInfo]:
+def _load_checked(path, role, profile: Profile, findings: list[Finding],
+                  series_uid: str | None = None) -> tuple[Loaded, ImageInfo]:
     """Load, check and return the input as a volume (2D images become one slice)."""
-    loaded = load(path, role)
+    loaded = load(path, role, series_uid)
     if role != "image":
         try:
             loaded.image, note = read_mask(path, loaded.image)
@@ -97,7 +97,7 @@ def _load_checked(path, role, profile: Profile, findings: list[Finding]
         if note:
             findings.append(Finding(check="mask.binary_255", severity="info",
                                     message=f"{role}: {note}"))
-    info = image_info(path, loaded.image)
+    info = image_info(path, loaded.image, series_uid)
     findings += orientation_findings(loaded.image, role, profile.geometry, dims=info.dims)
     if is_nifti(path) and loaded.image.GetDimension() == 3:
         findings += reader_crosscheck(path, loaded.image, role, profile.geometry)
@@ -315,9 +315,11 @@ def verify_case(prediction: str | Path, *, image: str | Path | None = None,
                 reference: str | Path | None = None,
                 profile: Profile | None = None,
                 prediction_objects: str | Path | None = None,
-                reference_objects: str | Path | None = None) -> VerificationResult:
+                reference_objects: str | Path | None = None,
+                image_series: str | None = None) -> VerificationResult:
     """Verify one segmentation, optionally against an image grid and a reference segmentation,
-    and the objects and tags drawn on it (`*.objects.json`) against reference objects."""
+    and the objects and tags drawn on it (`*.objects.json`) against reference objects.
+    `image_series` picks the DICOM series when the image is a folder with several."""
     profile = profile or Profile()
     started = datetime.now(UTC)
     findings: list[Finding] = []
@@ -337,7 +339,8 @@ def verify_case(prediction: str | Path, *, image: str | Path | None = None,
                            {o.label for o in po.objects} if po is not None else set())
 
     if image is not None:
-        img, info = _load_checked(image, "image", profile, findings)  # the image decides units
+        img, info = _load_checked(image, "image", profile, findings,  # the image decides units
+                                  image_series)
         inputs.insert(0, img.ref)
         findings += same_grid(img.image, pred.image, "image", "prediction", profile.geometry)
     space = Space(dims=info.dims, spacing_known=info.spacing_known)

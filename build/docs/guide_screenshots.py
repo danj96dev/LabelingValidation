@@ -358,6 +358,44 @@ class DicomSession(Session):
         self.shot("d03-seg-version")
         self.shot("d04-history", w.review)
         yield
+        # case_004 has a thin and a thick series: choose the thick one
+        w.go_to(3)
+        self.until(self.case_shown("case_004"))
+        yield
+        QTimer.singleShot(400, lambda: self.modal("d05-series"))
+        w.choose_series()
+        yield
+        from mivt_core.dicom import list_series
+
+        thick = next(s for s in list_series(w.cases[3].image) if s.description == "thick slices")
+        w.choose_series(thick.uid)
+        self.until(lambda: w.current is not None and w.current.data.image.shape[0] < 30)
+        yield
+        sb = w.statusBar()
+        self.shot("d06-series-status", sb, height=sb.height())
+        yield
+        # contours from a planning system: an RT Structure Set added as a version of case_003
+        w.project.save_version("case_003", self.data.parent / "case_003-rtstruct.dcm",
+                               "annotator", "dicom-rtstruct")
+        w.reload_project()
+        w.go_to(2)
+        self.until(lambda: w.current is not None and w.current.data.ref.id == "case_003"
+                   and w.current.data.ref.prediction.name.startswith("v0002"))
+        yield
+        self.shot("d07-rtstruct-history", w.review)
+        yield
+        QTimer.singleShot(400, self.export_dialog)
+        w.export_dicom()
+        yield
+
+    def export_dialog(self) -> None:
+        """The export dialog, with a neutral folder (the real one is a temp path)."""
+        d = self.app.activeModalWidget()
+        d.folder.setText("D:/exports/ct-labeling-dicom")
+        QApplication.processEvents()
+        d.grab().save(str(OUT / "d08-export.png"))
+        print("  d08-export.png")
+        d.reject()
 
 
 class LabelSession(Session):
@@ -838,10 +876,47 @@ def seed_label_project(root: Path) -> tuple[Path, np.ndarray]:
 
 
 def seed_dicom_project(root: Path) -> Path:
+    """Four DICOM cases with predictions. case_004 has no prediction yet and a second,
+    thick-slice series; an RT Structure Set for case_003 waits next to the project."""
+    import pydicom
+    import SimpleITK as sitk
+
+    from mivt_core.dicom import read_series
+    from mivt_core.phantoms import write_dicom_series, write_rtstruct
     from mivt_core.project import Project
 
     data = root / "ct-batch"
     demo_dataset(data, n_cases=4, dicom=True)
+    (data / "case_004" / "prediction.nii.gz").unlink()
+    thin = read_series(data / "case_004" / "image")
+    first = sorted((data / "case_004" / "image").iterdir())[0]
+    study = str(pydicom.dcmread(first, stop_before_pixels=True).StudyInstanceUID)
+    write_dicom_series(thin[:, :, ::5], root / "thick", description="thick slices",
+                       series_number=2, study_uid=study, patient_id="MIVT-DEMO-004")
+    for f in (root / "thick").iterdir():
+        f.rename(data / "case_004" / "image" / f"S2_{f.name}")
+    series3 = data / "case_003" / "image"
+    ref = sitk.GetArrayFromImage(sitk.ReadImage(str(data / "case_003" / "reference.nii.gz")))
+    grid = read_series(series3)
+    rois = []
+    for value, name in ((1, "Sphere"), (2, "Box")):
+        contours = []
+        for k in range(ref.shape[0]):
+            ys, xs = np.nonzero(ref[k] == value)
+            if not len(xs):
+                continue
+            if value == 2:
+                pts = [(xs.min() - .5, ys.min() - .5), (xs.max() + .5, ys.min() - .5),
+                       (xs.max() + .5, ys.max() + .5), (xs.min() - .5, ys.max() + .5)]
+            else:
+                r = np.sqrt(len(xs) / np.pi)
+                t = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+                pts = list(zip(xs.mean() + r * np.cos(t), ys.mean() + r * np.sin(t),
+                               strict=True))
+            contours.append([grid.TransformContinuousIndexToPhysicalPoint(
+                (float(x), float(y), float(k))) for x, y in pts])
+        rois.append((name, contours))
+    write_rtstruct(series3, root / "case_003-rtstruct.dcm", rois)
     proj = Project.create(root / "ct-labeling", data)
     proj.import_predictions("annotator")
     return proj.folder

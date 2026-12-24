@@ -52,6 +52,7 @@ class CaseRef:
     reference: Path | None
     prediction_objects: Path | None = None  # boxes, points, ... (`*.objects.json`)
     reference_objects: Path | None = None
+    image_series: str | None = None  # the DICOM series to read, when not the largest
 
 
 OBJECTS_EXT = ".objects.json"

@@ -33,7 +33,7 @@ and [ADR 0003](decisions/0003-labeling-and-general-images.md).
 | L2 | Mask editing (3D) | done: [Label a dataset](usage/labeling.md) |
 | L3 | Productive mask tools | done: [Label faster](usage/labeling.md#5-label-faster), [compare versions](usage/labeling.md#8-compare-versions) |
 | L4 | General 2D images | done: [2D images](usage/images-2d.md): PNG, JPEG, TIFF, BMP and single DICOM images, colour, results in pixels without a pixel spacing |
-| L5 | DICOM | in part: [DICOM series and DICOM SEG](usage/dicom.md); series picker, RTSTRUCT and pseudonymised export to come |
+| L5 | DICOM | done: [DICOM](usage/dicom.md): series (and choosing one), SEG export and import, RTSTRUCT import, pseudonymised export |
 | L6 | Objects and tags | done: [Boxes, points and tags](usage/objects.md): boxes, points, polygons, polylines, tags, their verification, COCO and CSV |
 
 Masks are painted in the app's Label mode and saved as versions: brush, eraser, fill, fill between slices,

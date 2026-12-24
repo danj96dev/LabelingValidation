@@ -38,6 +38,8 @@ class FileRef(_Model):
     path: str
     sha256: str
     size_bytes: int
+    series_uid: str | None = Field(None, description="the DICOM series read from a folder, "
+                                   "when it was chosen (else the largest)")
 
 
 class LabelStats(_Model):
