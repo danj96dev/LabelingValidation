@@ -105,12 +105,15 @@ def _print_summary(result, out_path, report_path=None) -> None:
     e, w = result.counts["error"], result.counts["warning"]
     print(f"verdict: {result.verdict.upper()}  "
           f"({e} error{'s' * (e != 1)}, {w} warning{'s' * (w != 1)})")
+    sp = result.space
+    if sp.dims == 2:
+        print("2D image" + ("" if sp.spacing_known else ": no pixel spacing, lengths in pixels"))
     for lr in result.labels:
-        line = f"  [{lr.label}] {lr.name:<16} {lr.prediction.volume_ml:9.2f} mL"
+        line = f"  [{lr.label}] {lr.name:<16} {lr.prediction.size():9.2f} {sp.size_unit}"
         if lr.comparison:
             c = lr.comparison
-            hd95 = "n/a" if c.hd95_mm is None else f"{c.hd95_mm:.2f}"
-            line += f"  dice {c.dice:.4f}  hd95 {hd95} mm  nsd {c.nsd:.3f}"
+            hd95 = "n/a" if c.length("hd95") is None else f"{c.length('hd95'):.2f}"
+            line += f"  dice {c.dice:.4f}  hd95 {hd95} {sp.length_unit}  nsd {c.nsd:.3f}"
         print(line)
     for f in result.findings:
         print(f"  {f.severity.upper():<7} {f.check}: {f.message}")
@@ -181,6 +184,7 @@ def _compare_versions(proj, case_id: str, old: str | None, new: str | None) -> i
     """What changed per label between two versions (default: the latest and the one before)."""
     import SimpleITK as sitk
 
+    from mivt_core.io import as_volume, image_info, read_image
     from mivt_core.metrics import label_diff
     from mivt_core.project import ProjectError
 
@@ -195,15 +199,19 @@ def _compare_versions(proj, case_id: str, old: str | None, new: str | None) -> i
             raise ProjectError(f"{case_id} has no version {v} (versions: {', '.join(ids)})")
     a = sitk.ReadImage(str(proj.version_path(case_id, old)))
     b = sitk.ReadImage(str(proj.version_path(case_id, new)))
-    rows = label_diff(sitk.GetArrayFromImage(a), sitk.GetArrayFromImage(b), a.GetSpacing())
+    src = c.ref.image or proj.version_path(case_id, new)
+    info = image_info(src, read_image(src) if Path(src).is_dir() else a)
+    unit = info.size_unit
+    rows = label_diff(sitk.GetArrayFromImage(a), sitk.GetArrayFromImage(b),
+                      info.size_per_voxel(as_volume(a).GetSpacing()))
     names = {v: lab.name for v, lab in proj.config.labels.items()}
     print(f"{case_id}: {old} -> {new}")
-    print(f"  {'label':<20} {'before mL':>10} {'after mL':>10} {'added':>9} {'removed':>9} "
-          f"{'dice':>7}")
+    print(f"  {'label':<20} {'before ' + unit:>10} {'after ' + unit:>10} {'added':>9} "
+          f"{'removed':>9} {'dice':>7}")
     for r in rows:
         name = f"[{r['label']}] {names.get(r['label'], '')}".strip()
-        print(f"  {name:<20} {r['old_ml']:10.2f} {r['new_ml']:10.2f} {r['added_ml']:9.2f} "
-              f"{r['removed_ml']:9.2f} {r['dice']:7.4f}")
+        print(f"  {name:<20} {r['old']:10.2f} {r['new']:10.2f} {r['added']:9.2f} "
+              f"{r['removed']:9.2f} {r['dice']:7.4f}")
     if all(r["dice"] == 1.0 for r in rows):
         print("  no label changed")
     return 0
@@ -249,8 +257,12 @@ def _cmd_dicom(args) -> int:
 
 
 def _cmd_demo(args) -> int:
-    from mivt_core.phantoms import demo_case, demo_dataset
+    from mivt_core.phantoms import demo_2d, demo_case, demo_dataset
 
+    if args.two_d:
+        paths = demo_2d(args.out, n_cases=args.cases or 6, images_only=args.images_only)
+        print(f"{len(paths)} 2D images in {args.out} (open the folder in the desktop app)")
+        return 0
     if args.cases:
         dirs = demo_dataset(args.out, n_cases=args.cases, dicom=args.dicom,
                             images_only=args.images_only)
@@ -382,6 +394,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --cases: write each image as a synthetic DICOM CT series")
     d.add_argument("--images-only", action="store_true",
                    help="with --cases: images only, no masks or profile (to label from scratch)")
+    d.add_argument("--2d", dest="two_d", action="store_true",
+                   help="a folder of 2D images (PNG radiographs, JPEG photos) with PNG masks")
     d.set_defaults(fn=_cmd_demo)
 
     s = sub.add_parser("selfcheck",

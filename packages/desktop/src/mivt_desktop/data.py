@@ -3,6 +3,10 @@
 Display space: every volume is reoriented to LPS with an axis-aligned direction
 (`sitk.DICOMOrient`), so VTK can treat it as an origin + spacing grid. Physical positions are
 unchanged by the reorientation, so finding locations (LPS mm) map directly.
+
+A 2D image (PNG, JPEG, TIFF, a single DICOM image) is a one-slice volume here. Without a
+pixel spacing its grid has spacing 1, so "mm" positions are pixel positions: the UI then says
+px, never mm (see `CaseData.info`).
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import SimpleITK as sitk
 from scipy import ndimage
 
 from mivt_core import dataset as _ds
-from mivt_core.io import read_image
+from mivt_core.io import ImageInfo, as_scalar, as_volume, image_info, read_image, read_mask
 from mivt_core.metrics import boundary
 
 # Overlay codes in the uint8 display volume. 1..199 are label ids.
@@ -42,7 +46,10 @@ def image_source(ref: CaseRef) -> str:
             return "DICOM (no image series)"
         more = f" Â· {len(series) - 1} more series not shown" if len(series) > 1 else ""
         return f"DICOM {series[0].summary}{more}"
-    return "NIfTI" if ref.image.name.lower().endswith((".nii", ".nii.gz")) else ref.image.suffix
+    if ref.image.name.lower().endswith((".nii", ".nii.gz")):
+        return "NIfTI"
+    return {".jpg": "JPEG", ".jpeg": "JPEG", ".tif": "TIFF", ".tiff": "TIFF"}.get(
+        ref.image.suffix.lower(), ref.image.suffix.lstrip(".").upper())
 
 
 def _orient(img: sitk.Image) -> sitk.Image:
@@ -66,11 +73,27 @@ class CaseData:
     display_direction: tuple = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
     source_orientation: str = "LPS"
     source_grid: tuple | None = None   # (size, spacing, origin, direction) of the source
+    info: ImageInfo = ImageInfo()      # 2D or 3D, colour, units
+    rgb: np.ndarray | None = None      # z, y, x, 3 uint8 for colour images (display only)
+    note: str = ""                     # how the mask was read, when worth saying
     overlays: dict[str, np.ndarray] = field(default_factory=dict)  # mode -> uint8 code volume
     # Overview ruler data per axis (0=x sagittal, 1=y coronal, 2=z axial): per-slice counts.
     missed: dict[int, np.ndarray] = field(default_factory=dict)
     extra: dict[int, np.ndarray] = field(default_factory=dict)
     extent: dict[int, np.ndarray] = field(default_factory=dict)
+
+    @property
+    def dims(self) -> int:
+        return self.info.dims
+
+    @property
+    def per_voxel(self) -> float:
+        """Size of one voxel in `info.size_unit` (mL, mm² or 1 pixel)."""
+        return self.info.size_per_voxel(self.spacing)
+
+    def length(self, mm: float) -> str:
+        """A length for display: mm, or pixels when the image has no spacing."""
+        return f"{mm:.1f} mm" if self.info.spacing_known else f"{mm:.0f} px"
 
     @property
     def shape_xyz(self) -> tuple[int, int, int]:
@@ -114,47 +137,84 @@ def _default_window(image: np.ndarray) -> tuple[float, float]:
     return float(lo), float(hi)
 
 
+def _to_uint8(arr: np.ndarray) -> np.ndarray:
+    """Colour pixels as 0..255 (16-bit colour TIFFs are scaled down)."""
+    if arr.dtype == np.uint8:
+        return arr
+    hi = float(arr.max(initial=0)) or 1.0
+    return (arr.astype(np.float32) * (255.0 / hi)).clip(0, 255).astype(np.uint8)
+
+
+def read_mask_lps(path) -> np.ndarray:
+    """A saved mask (any version) as a z, y, x label array in display orientation."""
+    return sitk.GetArrayFromImage(_orient(as_volume(read_mask(path)[0]))).astype(np.uint16)
+
+
+def mask_suffix(d: CaseData) -> str:
+    """File type for a saved mask: PNG for 2D image files, NIfTI otherwise."""
+    return ".png" if d.source_grid is not None and len(d.source_grid[0]) == 2 else ".nii.gz"
+
+
 def load_case(ref: CaseRef) -> CaseData:
     """Read, reorient and derive everything the views need. Runs off the UI thread."""
     if ref.prediction is None and ref.image is None:
         raise ValueError(f"case {ref.id} has neither an image nor a mask")
     raw_image = read_image(ref.image) if ref.image is not None else None
-    raw = sitk.ReadImage(str(ref.prediction)) if ref.prediction is not None else raw_image
-    pred_img = _orient(raw)
-    raw_dir = np.array(raw.GetDirection()).reshape(3, 3)
+    note = ""
+    if ref.prediction is not None:
+        raw, note = read_mask(ref.prediction)
+        note = note or ""
+    else:
+        raw = raw_image
+    info = image_info(ref.image if ref.image is not None else ref.prediction,
+                      raw_image if raw_image is not None else raw)
+    raw3 = as_volume(raw)  # 2D images are one-slice volumes from here on
+    pred_img = _orient(raw3)
+    raw_dir = np.array(raw3.GetDirection()).reshape(3, 3)
     oblique = bool(np.max(np.abs(np.abs(raw_dir) - np.round(np.abs(raw_dir)))) > 1e-3)
     if ref.prediction is not None:
         pred = sitk.GetArrayFromImage(pred_img).astype(np.uint16)
     else:  # no mask yet: an empty one on the image grid
-        pred = np.zeros(sitk.GetArrayViewFromImage(pred_img).shape, np.uint16)
+        pred = np.zeros(sitk.GetArrayViewFromImage(pred_img).shape[:3], np.uint16)
 
     ref_arr = None
     if ref.reference is not None:
-        r_img = _orient(sitk.ReadImage(str(ref.reference)))
+        r_img = _orient(as_volume(read_mask(ref.reference)[0]))
         if r_img.GetSize() == pred_img.GetSize():
             ref_arr = sitk.GetArrayFromImage(r_img).astype(np.uint16)
 
+    rgb = None
+    image = pred.astype(np.float32)
     if raw_image is not None:
-        im = _orient(raw_image)
-        image = (sitk.GetArrayFromImage(im).astype(np.float32)
-                 if im.GetSize() == pred_img.GetSize() else pred.astype(np.float32))
-    else:
-        image = pred.astype(np.float32)
-    lo, hi = _default_window(image)
+        im = _orient(as_volume(raw_image))
+        if im.GetSize() == pred_img.GetSize():
+            if info.components > 1:  # colour: shown as is; tools work on its brightness
+                rgb = np.ascontiguousarray(_to_uint8(sitk.GetArrayFromImage(im))[..., :3])
+            image = sitk.GetArrayFromImage(as_scalar(im)).astype(np.float32)
+            if info.invert:  # MONOCHROME1: low values are bright
+                image = image.max() + image.min() - image
+    lo, hi = (0.0, 255.0) if rgb is not None else _default_window(image)
 
     labels = sorted({int(v) for v in np.unique(pred)} - {0})
     if ref_arr is not None:
         labels = sorted(set(labels) | ({int(v) for v in np.unique(ref_arr)} - {0}))
 
     source = image_source(ref)
+    if info.dims == 2:  # "PNG · colour · 1024 × 768 px · no pixel spacing"
+        z, y, x = pred.shape
+        parts = [source, "colour" if rgb is not None else "",
+                 f"{x} × {y} px", "" if info.spacing_known else "no pixel spacing",
+                 "inverted (MONOCHROME1)" if info.invert else ""]
+        source = " · ".join(p for p in parts if p)
     data = CaseData(ref=ref, image=image, prediction=pred, reference=ref_arr,
                     spacing=tuple(pred_img.GetSpacing()), origin=tuple(pred_img.GetOrigin()),
                     oblique=oblique, labels=labels, intensity_range=(float(lo), float(hi)),
                     source=source, display_direction=tuple(pred_img.GetDirection()),
                     source_orientation=sitk.DICOMOrientImageFilter
-                    .GetOrientationFromDirectionCosines(raw.GetDirection()),
+                    .GetOrientationFromDirectionCosines(raw3.GetDirection()),
                     source_grid=(raw.GetSize(), raw.GetSpacing(), raw.GetOrigin(),
-                                 raw.GetDirection()))
+                                 raw.GetDirection()),
+                    info=info, rgb=rgb, note=note)
     _build_overlays(data)
     return data
 
@@ -170,6 +230,8 @@ def mask_image(d: CaseData, labels: np.ndarray | None = None) -> sitk.Image:
     img.SetOrigin(d.origin)
     img.SetDirection(d.display_direction)
     out = sitk.DICOMOrient(img, d.source_orientation)
+    if d.source_grid is not None and len(d.source_grid[0]) == 2:  # back to a 2D image
+        out = out[:, :, 0]
     if d.source_grid is not None:
         size, spacing, origin, direction = d.source_grid
         if tuple(out.GetSize()) != tuple(size):

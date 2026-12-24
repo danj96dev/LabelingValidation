@@ -27,12 +27,18 @@ class Thresholds(_Model):
     assd_max_mm: float | None = Field(None, ge=0)
     nsd_min: float | None = Field(None, ge=0, le=1)
     volume_diff_rel_max: float | None = Field(None, ge=0, description="limit on |relative diff|")
+    # For 2D images without a pixel spacing (PNG, JPEG): the same limits in pixels.
+    hd_max_px: float | None = Field(None, ge=0)
+    hd95_max_px: float | None = Field(None, ge=0)
+    assd_max_px: float | None = Field(None, ge=0)
 
 
 class LabelSpec(Thresholds):
     name: str
     required: bool = True
     volume_ml: tuple[float, float] | None = None
+    area_mm2: tuple[float, float] | None = None
+    area_px: tuple[int, int] | None = None
     max_components: int | None = Field(None, ge=1)
 
 
@@ -48,6 +54,7 @@ class Profile(_Model):
     schema_version: Literal["1"] = PROFILE_SCHEMA_VERSION
     name: str = "default"
     nsd_tolerance_mm: float = Field(1.0, gt=0)
+    nsd_tolerance_px: float = Field(2.0, gt=0, description="for images without a pixel spacing")
     geometry: GeometryTolerance = GeometryTolerance()
     defaults: Thresholds = Thresholds()
     labels: dict[int, LabelSpec] = Field(

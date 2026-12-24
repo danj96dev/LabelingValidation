@@ -1,6 +1,10 @@
 """Loading and hashing. SimpleITK is the single canonical reader; physical space is LPS.
 
-An input is a file (NIfTI, NRRD, MHA, ...) or a folder holding a DICOM series.
+An input is a file (NIfTI, NRRD, MHA, PNG, JPEG, TIFF, BMP, ...) or a folder holding a DICOM
+series. 2D images (photos, X-rays, slides) are read as 2D and turned into one-slice volumes
+with `as_volume`, so metrics and tools share one code path. `image_info` says what an input
+is: its dimension, colour, and whether its pixel spacing is known (PNG and JPEG carry none:
+distances are then in pixels, never in mm).
 """
 
 from __future__ import annotations
@@ -9,11 +13,16 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import SimpleITK as sitk
 
 from mivt_core.schemas import FileRef
 
 _CHUNK = 1 << 20
+
+# 2D image files. Masks must be lossless, so JPEG is an image format only.
+IMAGE_2D_EXT = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
+MASK_2D_EXT = (".png", ".tif", ".tiff", ".bmp")
 
 
 def sha256_file(path: str | Path) -> str:
@@ -87,6 +96,88 @@ def grid_difference(a: Grid, b: Grid) -> str | None:
 def is_nifti(path: str | Path) -> bool:
     name = str(path).lower()
     return name.endswith(".nii") or name.endswith(".nii.gz")
+
+
+def is_2d_file(path: str | Path) -> bool:
+    """A PNG, JPEG, TIFF or BMP file: a 2D image without physical spacing."""
+    return Path(path).suffix.lower() in IMAGE_2D_EXT
+
+
+@dataclass(frozen=True)
+class ImageInfo:
+    """What an image is, beyond its grid. See the labeling plan, "Image model"."""
+
+    dims: int = 3                 # 2 for a single image (or a one-slice volume), else 3
+    components: int = 1           # 1 greyscale, 3/4 colour (display only; masks are scalar)
+    spacing_known: bool = True    # False: lengths are in pixels, never in mm
+    invert: bool = False          # DICOM MONOCHROME1: low values are bright
+
+    @property
+    def length_unit(self) -> str:
+        return "mm" if self.spacing_known else "px"
+
+    @property
+    def size_unit(self) -> str:
+        """Unit of a label's size: mL for volumes, mm² or pixels for 2D."""
+        if self.dims == 3:
+            return "mL" if self.spacing_known else "voxels"
+        return "mm²" if self.spacing_known else "px"
+
+    def size_per_voxel(self, spacing_xyz) -> float:
+        if not self.spacing_known:
+            return 1.0
+        if self.dims == 3:
+            return float(spacing_xyz[0] * spacing_xyz[1] * spacing_xyz[2]) / 1000.0
+        return float(spacing_xyz[0] * spacing_xyz[1])
+
+
+def image_info(path: str | Path, img: sitk.Image) -> ImageInfo:
+    """Facts about an input that the pixel grid alone does not tell."""
+    p = Path(path)
+    dims = 2 if img.GetDimension() == 2 or img.GetSize()[2] == 1 else 3
+    comps = img.GetNumberOfComponentsPerPixel()
+    if p.is_dir():
+        from mivt_core.dicom import display_facts
+
+        known, invert = display_facts(p)
+        return ImageInfo(dims, comps, known or dims == 3, invert)
+    return ImageInfo(dims, comps, not is_2d_file(p))
+
+
+def as_volume(img: sitk.Image) -> sitk.Image:
+    """A 2D image as a one-slice volume (spacing 1 along the new axis); 3D images unchanged."""
+    return sitk.JoinSeries(img) if img.GetDimension() == 2 else img
+
+
+def as_scalar(img: sitk.Image) -> sitk.Image:
+    """Colour to grey (ITU-R BT.601 luma) for tools and metrics; greyscale unchanged."""
+    n = img.GetNumberOfComponentsPerPixel()
+    if n == 1:
+        return img
+    arr = sitk.GetArrayViewFromImage(img).astype(np.float32)
+    grey = arr[..., 0] * 0.299 + arr[..., 1] * 0.587 + arr[..., 2] * 0.114 if n >= 3 \
+        else arr[..., 0]
+    out = sitk.GetImageFromArray(grey)
+    out.CopyInformation(img)
+    return out
+
+
+def read_mask(path: str | Path, img: sitk.Image | None = None) -> tuple[sitk.Image, str | None]:
+    """A label mask (read from `path` unless `img` is given), and a note when it was read in
+    a way worth telling: a 2D mask saved as 0/255 (the common "binary PNG") becomes label 1.
+    Colour masks are refused."""
+    img = read_image(path) if img is None else img
+    if img.GetNumberOfComponentsPerPixel() != 1:
+        raise ValueError(f"{Path(path).name}: a colour mask; save masks as greyscale label "
+                         "images (0 = background, 1, 2, ... = labels)")
+    if is_2d_file(path) and img.GetPixelID() == sitk.sitkUInt8:
+        arr = sitk.GetArrayViewFromImage(img)
+        values = np.unique(arr)
+        if values.size == 2 and values[0] == 0 and values[1] == 255:
+            out = sitk.GetImageFromArray((np.asarray(arr) == 255).astype(np.uint8))
+            out.CopyInformation(img)
+            return out, "0/255 mask read as label 1"
+    return img, None
 
 
 @dataclass

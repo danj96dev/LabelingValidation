@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from mivt_core.io import IMAGE_2D_EXT, MASK_2D_EXT
+
 NAMES = {
     "image": ("image", "img", "ct", "mri", "volume"),
     "prediction": ("prediction", "pred", "seg", "segmentation", "label", "mask"),
@@ -15,13 +17,30 @@ NAMES = {
 }
 
 
+# 2D masks live in a subfolder of a flat image folder, named like this.
+FLAT_DIRS = {
+    "prediction": ("masks", "mask", "labels", "predictions", "prediction", "segmentations"),
+    "reference": ("references", "reference", "gt", "ground_truth", "groundtruth", "truth"),
+}
+
+
 def is_nifti(p: Path) -> bool:
     return p.name.lower().endswith((".nii", ".nii.gz"))
 
 
+def is_image_file(p: Path) -> bool:
+    """A file that can hold a case image: NIfTI or a 2D image (PNG, JPEG, TIFF, BMP)."""
+    return is_nifti(p) or p.suffix.lower() in IMAGE_2D_EXT
+
+
+def is_mask_file(p: Path) -> bool:
+    """A file that can hold a mask: NIfTI or a lossless 2D image (not JPEG)."""
+    return is_nifti(p) or p.suffix.lower() in MASK_2D_EXT
+
+
 def stem(p: Path) -> str:
     n = p.name.lower()
-    return n[:-7] if n.endswith(".nii.gz") else n[:-4]
+    return n[:-7] if n.endswith(".nii.gz") else n[: -len(p.suffix)] if p.suffix else n
 
 
 @dataclass
@@ -50,11 +69,12 @@ def _dicom_image(folder: Path) -> Path | None:
 
 
 def case_in(folder: Path, need_prediction: bool = True) -> CaseRef | None:
-    files = [p for p in folder.iterdir() if p.is_file() and is_nifti(p)]
+    files = sorted(p for p in folder.iterdir() if p.is_file() and is_image_file(p))
     found: dict[str, Path] = {}
     for role, names in NAMES.items():
         for p in files:
-            if stem(p) in names and role not in found:
+            ok = is_image_file(p) if role == "image" else is_mask_file(p)
+            if ok and stem(p) in names and role not in found:
                 found[role] = p
     if "image" not in found and (dcm := _dicom_image(folder)) is not None:
         found["image"] = dcm
@@ -64,15 +84,46 @@ def case_in(folder: Path, need_prediction: bool = True) -> CaseRef | None:
                    prediction=found.get("prediction"), reference=found.get("reference"))
 
 
+def flat_cases(root: Path, need_prediction: bool = True) -> list[CaseRef]:
+    """A folder of 2D images, one case per file (named by the file stem). Masks with the
+    same stem sit in a subfolder `masks/` (or labels, predictions, ...), references in
+    `reference/` (or gt, ...)."""
+    images = sorted(p for p in root.iterdir()
+                    if p.is_file() and p.suffix.lower() in IMAGE_2D_EXT)
+    if not images:
+        return []
+    subs = {p.name.lower(): p for p in root.iterdir() if p.is_dir()}
+
+    def masks(role: str) -> dict[str, Path]:
+        folder = next((subs[n] for n in FLAT_DIRS[role] if n in subs), None)
+        if folder is None:
+            return {}
+        return {stem(p): p for p in sorted(folder.iterdir()) if p.is_file() and is_mask_file(p)}
+
+    preds, refs = masks("prediction"), masks("reference")
+    stems = [stem(p) for p in images]
+    out = []
+    for img, key in zip(images, stems, strict=True):
+        pred = preds.get(key)
+        if pred is None and need_prediction:
+            continue
+        # The id is the file name without its extension, unless two files share that.
+        cid = img.name if stems.count(key) > 1 else img.name[: -len(img.suffix)]
+        out.append(CaseRef(id=cid, folder=root, image=img, prediction=pred,
+                           reference=refs.get(key)))
+    return out
+
+
 def discover(folder: str | Path, need_prediction: bool = True
              ) -> tuple[list[CaseRef], Path | None]:
-    """A folder is either one case, or a dataset of case subfolders (sorted by name).
+    """A folder is one case, a dataset of case subfolders (sorted by name), or a flat
+    folder of 2D images (see `flat_cases`).
 
-    A case folder holds NIfTI files named image / prediction / reference (common synonyms
-    accepted). The image may instead be a DICOM series (see `_dicom_image`); masks stay
-    NIfTI. A `profile.toml` in the dataset folder is used for verification. With
-    `need_prediction=False` (projects, viewing), a case with only an image counts too: it
-    is a case still to be labelled.
+    A case folder holds files named image / prediction / reference (common synonyms
+    accepted): NIfTI, or PNG/TIFF/BMP for 2D (the image may also be a JPEG). The image may
+    instead be a DICOM series (see `_dicom_image`). A `profile.toml` in the dataset folder
+    is used for verification. With `need_prediction=False` (projects, viewing), a case with
+    only an image counts too: it is a case still to be labelled.
     """
     root = Path(folder)
     profile = root / "profile.toml"
@@ -82,4 +133,6 @@ def discover(folder: str | Path, need_prediction: bool = True
         return [single], profile
     cases = [c for d in sorted(p for p in root.iterdir() if p.is_dir())
              if (c := case_in(d, need_prediction))]
+    if not cases:
+        cases = flat_cases(root, need_prediction)
     return cases, profile

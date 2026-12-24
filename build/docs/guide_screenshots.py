@@ -1,11 +1,12 @@
 """Regenerate the screenshots of the usage guides.
 
-Usage:  uv run python build/docs/guide_screenshots.py [walkthrough|review|dicom|label|all]
+Usage:  uv run python build/docs/guide_screenshots.py [walkthrough|review|dicom|label|images|all]
 
 walkthrough: docs/usage/walkthrough.md (docs/assets/guide/*.png)
 review:      docs/usage/projects.md (docs/assets/guide/projects/*.png)
 dicom:       docs/usage/dicom.md (docs/assets/guide/dicom/*.png), synthetic DICOM only
 label:       docs/usage/labeling.md (docs/assets/guide/label/*.png), synthetic DICOM only
+images:      docs/usage/images-2d.md (docs/assets/guide/images/*.png), synthetic 2D images
 
 Drives the real desktop app through a review session on a fresh synthetic dataset (dark theme,
 1440x900, local processing) and writes docs/assets/guide/*.png. The window must be visible on
@@ -27,7 +28,7 @@ import numpy as np
 from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
-from mivt_core.phantoms import demo_dataset
+from mivt_core.phantoms import demo_2d, demo_dataset
 from mivt_desktop import theme
 from mivt_desktop.main_window import MainWindow
 from mivt_desktop.remote_ui import Location, LocationDialog, ask_transfer
@@ -471,6 +472,65 @@ class LabelSession(Session):
         yield
 
 
+class ImagesSession(Session):
+    """2D images: a radiograph and a colour photo in one project; verify in pixels, then
+    relabel a lesion with Grow and save it as a PNG version."""
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("skin_001"))
+        yield
+        w.verify_all()
+        self.until(lambda: len(w.results) == len(w.cases))
+        yield
+        w.go_to(next(i for i, c in enumerate(w.cases) if c.id == "xray_002"))
+        self.until(self.case_shown("xray_002"))
+        yield
+        self.shot("i01-radiograph")
+        self.shot("i02-inspector", w.inspector, height=230)
+        sb = w.statusBar()
+        self.shot("i03-status", sb, height=sb.height())
+        yield
+        w.go_to(next(i for i, c in enumerate(w.cases) if c.id == "skin_001"))
+        self.until(self.case_shown("skin_001"))
+        yield
+        self.shot("i04-photo")
+        yield
+        # relabel the lesion: clear the shifted mask, then one click with Grow
+        w.set_ui_mode("label")
+        yield
+        w.label_op("clear", 4, 0)
+        w._digit(next(i for i, r in enumerate(w.label_panel.rows) if r.value == 4) + 1)
+        w.set_tool("grow")
+        w.label_panel.tol_slider.setValue(14)
+        d = w.current.data
+        ref = d.reference[0] == 4
+        ys, xs = np.nonzero(ref)
+        centre = d.to_mm((xs.mean(), ys.mean(), 0))
+        w._click_tool(AXIAL, centre)
+        w.set_position(centre)
+        yield
+        self.shot("i05-grown")
+        self.shot("i06-label-panel", w.label_panel, height=260)
+        yield
+        w.save_edits()
+        yield
+        self.shot("i07-saved", w.review)
+        yield
+
+
+def seed_images_project(root: Path) -> Path:
+    from mivt_core.project import Project
+
+    data = root / "images"
+    demo_2d(data, n_cases=6)
+    proj = Project.create(root / "image-labels", data)
+    proj.import_predictions("annotator")
+    return proj.folder
+
+
 def seed_label_project(root: Path) -> tuple[Path, np.ndarray]:
     """An images-only DICOM batch in a project with no labels yet, plus a guide mask that
     says where the synthetic sphere of case_001 is (to paint it like an annotator would)."""
@@ -537,6 +597,10 @@ def run(kind: str) -> int:
         OUT.mkdir(parents=True, exist_ok=True)
         folder, guide = seed_label_project(root)
         s = LabelSession(app, win, folder, guide)
+    elif kind == "images":
+        OUT = ROOT / "docs" / "assets" / "guide" / "images"
+        OUT.mkdir(parents=True, exist_ok=True)
+        s = ImagesSession(app, win, seed_images_project(root))
     elif kind == "dicom":
         OUT = ROOT / "docs" / "assets" / "guide" / "dicom"
         OUT.mkdir(parents=True, exist_ok=True)
@@ -556,7 +620,7 @@ def run(kind: str) -> int:
 
 def main() -> int:
     kind = sys.argv[1] if len(sys.argv) > 1 else "all"
-    kinds = ["walkthrough", "review", "dicom", "label"] if kind == "all" else [kind]
+    kinds = ["walkthrough", "review", "dicom", "label", "images"] if kind == "all" else [kind]
     return max(run(k) for k in kinds)
 
 

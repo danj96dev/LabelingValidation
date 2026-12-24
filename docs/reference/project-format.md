@@ -10,15 +10,19 @@ my-project/
   annotations/
     <case-id>/
       history.jsonl          one line per version
-      v0001.seg.nii.gz       the mask of each version
+      v0001.seg.nii.gz       the mask of each version (v0001.seg.png for 2D image files)
       v0002.seg.nii.gz
       recovery.npz           unsaved edits from Label mode, only while there are some
   reviews.jsonl              decisions and comments for all cases
 ```
 
-Cases come from the data folder (one subfolder per case, the same layout as a
-[verification dataset](../usage/desktop.md)). A case needs an image or a prediction. The case id is its folder
-name.
+Cases come from the data folder: one subfolder per case, the same layout as a
+[verification dataset](../usage/desktop.md), or a flat folder of 2D images with masks in `masks/`
+([2D images](../usage/images-2d.md#folder-layout)). A case needs an image or a prediction. The case id is its
+folder name, or, in a flat folder, the image's file name without its extension.
+
+Versions are NIfTI masks. For 2D image files (PNG, JPEG, TIFF, BMP) they are PNG label images on the image's pixel
+grid. TIFF and BMP masks are converted to PNG when they are added.
 
 ## mivt-project.toml
 

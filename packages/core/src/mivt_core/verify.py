@@ -15,7 +15,7 @@ from scipy import ndimage
 
 from mivt_core import __version__
 from mivt_core.geometry import orientation_findings, reader_crosscheck, same_grid
-from mivt_core.io import Loaded, is_nifti, load
+from mivt_core.io import ImageInfo, Loaded, as_volume, image_info, is_nifti, load, read_mask
 from mivt_core.metrics import (
     LIMITATIONS,
     METRIC_SPEC_VERSION,
@@ -31,6 +31,7 @@ from mivt_core.schemas import (
     LabelResult,
     LabelStats,
     Provenance,
+    Space,
     VerificationResult,
 )
 
@@ -45,8 +46,12 @@ _RULES = [
     ("hd_max_mm", "hd_mm", "max"),
     ("hd95_max_mm", "hd95_mm", "max"),
     ("assd_max_mm", "assd_mm", "max"),
+    ("hd_max_px", "hd_px", "max"),
+    ("hd95_max_px", "hd95_px", "max"),
+    ("assd_max_px", "assd_px", "max"),
     ("volume_diff_rel_max", "volume_diff_rel", "absmax"),
 ]
+_DISTANCES = ("hd", "hd95", "assd")
 
 
 def environment() -> dict[str, str]:
@@ -67,19 +72,36 @@ def environment() -> dict[str, str]:
     }
 
 
-def _load_checked(path, role, profile: Profile, findings: list[Finding]) -> Loaded:
+def _load_checked(path, role, profile: Profile, findings: list[Finding]
+                  ) -> tuple[Loaded, ImageInfo]:
+    """Load, check and return the input as a volume (2D images become one slice)."""
     loaded = load(path, role)
-    findings += orientation_findings(loaded.image, role, profile.geometry)
-    if is_nifti(path):
+    if role != "image":
+        try:
+            loaded.image, note = read_mask(path, loaded.image)
+        except ValueError as exc:
+            raise ValueError(f"{role}: {exc}") from exc
+        if note:
+            findings.append(Finding(check="mask.binary_255", severity="info",
+                                    message=f"{role}: {note}"))
+    info = image_info(path, loaded.image)
+    findings += orientation_findings(loaded.image, role, profile.geometry, dims=info.dims)
+    if is_nifti(path) and loaded.image.GetDimension() == 3:
         findings += reader_crosscheck(path, loaded.image, role, profile.geometry)
-    return loaded
+    loaded.image = as_volume(loaded.image)
+    return loaded, info
 
 
-def _stats(arr: np.ndarray, label: int, spacing) -> LabelStats:
+def _stats(arr: np.ndarray, label: int, spacing, space: Space) -> LabelStats:
     m = arr == label
     n = int(m.sum())
-    return LabelStats(voxels=n, volume_ml=n * voxel_volume_ml(spacing),
-                      components=components(m) if n else 0, bbox_index=bbox_index(m))
+    size = {}
+    if space.dims == 3:
+        size["volume_ml"] = n * voxel_volume_ml(spacing)
+    elif space.spacing_known:
+        size["area_mm2"] = n * float(spacing[0] * spacing[1])
+    return LabelStats(voxels=n, components=components(m) if n else 0, bbox_index=bbox_index(m),
+                      **size)
 
 
 def _mask_checks(img: sitk.Image, arr: np.ndarray, role: str, profile: Profile,
@@ -121,13 +143,20 @@ def _label_checks(label: int, stats: LabelStats, profile: Profile, findings: lis
     spec = profile.labels.get(label)
     if spec is None or stats.voxels == 0:
         return
-    if spec.volume_ml is not None:
-        lo, hi = spec.volume_ml
-        if not lo <= stats.volume_ml <= hi:
-            findings.append(Finding(check="labels.volume_range", severity="error", label=label,
-                                    message=f"{spec.name}: volume {stats.volume_ml:.2f} mL "
+    # A size range applies when the result has that kind of size (volume, area or pixels).
+    for rng, value, check, what in (
+            (spec.volume_ml, stats.volume_ml, "labels.volume_range", "volume {:.2f} mL"),
+            (spec.area_mm2, stats.area_mm2, "labels.area_range", "area {:.1f} mm²"),
+            (spec.area_px, stats.voxels if stats.volume_ml is None and stats.area_mm2 is None
+             else None, "labels.area_range", "area {:.0f} px")):
+        if rng is None or value is None:
+            continue
+        lo, hi = rng
+        if not lo <= value <= hi:
+            findings.append(Finding(check=check, severity="error", label=label,
+                                    message=f"{spec.name}: {what.format(value)} "
                                             f"outside [{lo}, {hi}]",
-                                    value=stats.volume_ml, limit=f"[{lo}, {hi}]"))
+                                    value=value, limit=f"[{lo}, {hi}]"))
     if spec.max_components is not None and stats.components > spec.max_components:
         loc = _smallest_component_mm(img, arr == label) if img is not None else None
         findings.append(Finding(check="labels.components", severity="error", label=label,
@@ -138,10 +167,16 @@ def _label_checks(label: int, stats: LabelStats, profile: Profile, findings: lis
 
 
 def _threshold_checks(label: int, name: str, m: ComparisonMetrics, t: Thresholds,
-                      findings: list[Finding]):
+                      findings: list[Finding], space: Space):
+    unit = "mm" if space.spacing_known else "px"
     for field, metric, kind in _RULES:
         limit = getattr(t, field)
         if limit is None:
+            continue
+        if metric.endswith(("_mm", "_px")) and not metric.endswith(unit):
+            findings.append(Finding(
+                check=f"compare.{metric}", severity="info", label=label, limit=limit,
+                message=f"{name}: {field} not checked: lengths in this image are in {unit}"))
             continue
         value = getattr(m, metric)
         if value is None:
@@ -167,20 +202,22 @@ def verify_case(prediction: str | Path, *, image: str | Path | None = None,
     started = datetime.now(UTC)
     findings: list[Finding] = []
 
-    pred = _load_checked(prediction, "prediction", profile, findings)
+    pred, info = _load_checked(prediction, "prediction", profile, findings)
     inputs = [pred.ref]
     pred_arr = sitk.GetArrayFromImage(pred.image)
-    spacing = pred.image.GetSpacing()
     present = _mask_checks(pred.image, pred_arr, "prediction", profile, findings)
 
     if image is not None:
-        img = _load_checked(image, "image", profile, findings)
+        img, info = _load_checked(image, "image", profile, findings)  # the image decides units
         inputs.insert(0, img.ref)
         findings += same_grid(img.image, pred.image, "image", "prediction", profile.geometry)
+    space = Space(dims=info.dims, spacing_known=info.spacing_known)
+    # Without a pixel spacing, every length is in pixels: compute on a unit grid.
+    spacing = pred.image.GetSpacing() if space.spacing_known else (1.0, 1.0, 1.0)
 
     ref_arr = None
     if reference is not None:
-        ref = _load_checked(reference, "reference", profile, findings)
+        ref, _ = _load_checked(reference, "reference", profile, findings)
         inputs.append(ref.ref)
         grid = same_grid(ref.image, pred.image, "reference", "prediction", profile.geometry)
         findings += grid
@@ -196,21 +233,30 @@ def verify_case(prediction: str | Path, *, image: str | Path | None = None,
     results = []
     for label in labels:
         name = profile.label_name(label)
-        p_stats = _stats(pred_arr, label, spacing)
+        p_stats = _stats(pred_arr, label, spacing, space)
         _label_checks(label, p_stats, profile, findings, pred.image, pred_arr)
         lr = LabelResult(label=label, name=name, prediction=p_stats)
         if ref_arr is not None:
-            lr.reference = _stats(ref_arr, label, spacing)
-            m = compare(pred_arr == label, ref_arr == label, spacing, profile.nsd_tolerance_mm)
+            lr.reference = _stats(ref_arr, label, spacing, space)
+            tol = profile.nsd_tolerance_mm if space.spacing_known else profile.nsd_tolerance_px
+            m = compare(pred_arr == label, ref_arr == label, spacing, tol)
             hd_index = m.pop("hd_index")
             m["hd_location_mm"] = _to_mm(pred.image, hd_index) if hd_index else None
+            if space.dims == 2:
+                m["volume_diff_ml"] = None
+            if not space.spacing_known:  # pixels: move every length to its *_px field
+                for k in _DISTANCES:
+                    m[f"{k}_px"] = m.pop(f"{k}_mm")
+                m["nsd_tolerance_px"] = m.pop("nsd_tolerance_mm")
             lr.comparison = ComparisonMetrics(**m)
-            _threshold_checks(label, name, lr.comparison, profile.thresholds_for(label), findings)
+            _threshold_checks(label, name, lr.comparison, profile.thresholds_for(label), findings,
+                              space)
         results.append(lr)
 
     counts = {s: sum(f.severity == s for f in findings) for s in ("info", "warning", "error")}
     return VerificationResult(
         verdict="fail" if counts["error"] else "pass",
+        space=space,
         counts=counts,
         findings=findings,
         labels=results,

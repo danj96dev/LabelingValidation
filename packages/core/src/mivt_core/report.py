@@ -47,13 +47,20 @@ def png_bytes(rgb: np.ndarray) -> bytes:
 # --- snapshots -------------------------------------------------------------------------------
 
 
-def _read_lps(path: str):
+def _read_lps(path: str, mask: bool = True):
+    """(array z, y, x [, rgb], spacing x, y, z) in display orientation. 2D images become one
+    slice; colour stays colour; a MONOCHROME1 image is inverted like on screen."""
     import SimpleITK as sitk
 
-    from mivt_core.io import read_image
+    from mivt_core.io import as_volume, image_info, read_image, read_mask
 
-    img = sitk.DICOMOrient(read_image(path), "LPS")
-    return sitk.GetArrayFromImage(img), img.GetSpacing()
+    img = read_mask(path)[0] if mask else read_image(path)
+    info = image_info(path, img)
+    img = sitk.DICOMOrient(as_volume(img), "LPS")
+    arr = sitk.GetArrayFromImage(img)
+    if info.invert:
+        arr = arr.max() + arr.min() - arr
+    return arr, img.GetSpacing()
 
 
 def _window(image: np.ndarray) -> tuple[float, float]:
@@ -81,12 +88,14 @@ def snapshots(result: VerificationResult, max_px: int = 320) -> list[dict]:
             if ref.shape != pred.shape:
                 ref = None
         if paths.get("image") and Path(paths["image"]).exists():  # a file or a DICOM folder
-            image, _ = _read_lps(paths["image"])
-            if image.shape != pred.shape:
+            image, _ = _read_lps(paths["image"], mask=False)
+            if image.shape[:3] != pred.shape:
                 image = None
     except Exception:  # noqa: BLE001 - snapshots are best effort; the report still renders
         return []
-    lo, hi = _window(image.astype(np.float32)) if image is not None else (0.0, 1.0)
+    colour = image is not None and image.ndim == 4
+    lo, hi = (_window(image.astype(np.float32)) if image is not None and not colour
+              else (0.0, 255.0))
     out = []
     for lr in result.labels:
         p = pred == lr.label
@@ -99,11 +108,12 @@ def snapshots(result: VerificationResult, max_px: int = 320) -> list[dict]:
         if not score.any():
             continue
         z = int(np.argmax(score))
-        if image is not None:
-            g = np.clip((image[z].astype(np.float32) - lo) / (hi - lo), 0, 1) * 255
+        if colour:
+            rgb = image[z, ..., :3].astype(np.float32)
         else:
-            g = np.full(p.shape[1:], 24.0)
-        rgb = np.repeat(g[..., None], 3, axis=2)
+            g = (np.clip((image[z].astype(np.float32) - lo) / (hi - lo), 0, 1) * 255
+                 if image is not None else np.full(p.shape[1:], 24.0))
+            rgb = np.repeat(g[..., None], 3, axis=2)
         for other in result.labels:  # context: every label's prediction, faintly
             if other.label != lr.label:
                 m = pred[z] == other.label
@@ -121,7 +131,7 @@ def snapshots(result: VerificationResult, max_px: int = 320) -> list[dict]:
             strong, weak = mask & hatch, mask & ~hatch
             rgb[strong] = _rgb(c)
             rgb[weak] = rgb[weak] * 0.6 + _rgb(c) * 0.4
-        h_mm, w_mm = p.shape[1] * spacing[1], p.shape[2] * spacing[0]
+        h_mm, w_mm = p.shape[1] * spacing[1], p.shape[2] * spacing[0]  # pixels when unknown
         k = max_px / max(h_mm, w_mm)
         out.append({"label": lr.label, "name": lr.name, "z": z, "why": why,
                     "png": base64.b64encode(png_bytes(rgb.astype(np.uint8))).decode(),
@@ -186,6 +196,10 @@ def render_html(result: VerificationResult | dict, *, include_snapshots: bool = 
 
     failing = {(f.label, f.check.split(".")[-1]) for f in r.findings
                if f.severity == "error" and f.label is not None}
+    sp = r.space
+    lu, su = sp.length_unit, sp.size_unit
+    size_fmt = "{:.0f}" if su == "px" else "{:.2f}"
+    loc_unit = "LPS mm" if sp.spacing_known else "x, y, z px"
     rows = []
     for lr in r.labels:
         c = lr.comparison
@@ -196,11 +210,11 @@ def render_html(result: VerificationResult | dict, *, include_snapshots: bool = 
 
         rows.append(
             f"<tr><td>{lr.label}</td><td>{_e(lr.name)}</td>"
-            f'<td class="num">{lr.prediction.volume_ml:.2f}</td>'
-            f'<td class="num">{_f(lr.reference.volume_ml if lr.reference else None, "{:.2f}")}'
+            f'<td class="num">{size_fmt.format(lr.prediction.size())}</td>'
+            f'<td class="num">{_f(lr.reference.size() if lr.reference else None, size_fmt)}'
             f"</td>{cell('dice', c.dice if c else None)}"
-            f"{cell('hd95_mm', c.hd95_mm if c else None, '{:.2f}')}"
-            f"{cell('assd_mm', c.assd_mm if c else None, '{:.2f}')}"
+            f"{cell(f'hd95_{lu}', c.length('hd95') if c else None, '{:.2f}')}"
+            f"{cell(f'assd_{lu}', c.length('assd') if c else None, '{:.2f}')}"
             f"{cell('nsd', c.nsd if c else None)}"
             f"{cell('components', lr.prediction.components, '{:d}')}</tr>")
 
@@ -215,14 +229,17 @@ def render_html(result: VerificationResult | dict, *, include_snapshots: bool = 
     snaps = snapshots(r) if include_snapshots else []
     snap_html = ""
     if snaps:
+        where = (lambda s: f'axial slice {s["z"] + 1}') if sp.dims == 3 else (lambda s: "image")
         figs = "".join(
-            f'<figure><img alt="Axial slice {s["z"] + 1} for {_e(s["name"])}" '
+            f'<figure><img alt="{where(s).capitalize()} for {_e(s["name"])}" '
             f'width="{s["width"]}" height="{s["height"]}" '
             f'src="data:image/png;base64,{s["png"]}"><figcaption>{_e(s["name"])} · '
-            f'axial slice {s["z"] + 1} ({s["why"]})</figcaption></figure>' for s in snaps)
+            f'{where(s)} ({s["why"]})</figcaption></figure>' for s in snaps)
+        view = ("Radiological view (patient right on the left)." if sp.dims == 3
+                else "As stored (first row at the top).")
         snap_html = (
-            '<h2>Snapshots</h2><p class="muted key">Radiological view (patient right on the '
-            f'left).<span style="background:{MISSED}"></span>missed (reference only)'
+            f'<h2>Snapshots</h2><p class="muted key">{view}'
+            f'<span style="background:{MISSED}"></span>missed (reference only)'
             f'<span style="background:{EXTRA}"></span>extra (prediction only)</p>'
             f'<div class="snaps">{figs}</div>')
 
@@ -246,12 +263,14 @@ def render_html(result: VerificationResult | dict, *, include_snapshots: bool = 
 <p class="use">{INTENDED_USE}</p>
 
 <h2>Labels</h2>
-<table><tr><th>#</th><th>Label</th><th class="num">Pred mL</th><th class="num">Ref mL</th>
-<th class="num">Dice</th><th class="num">HD95 mm</th><th class="num">ASSD mm</th>
+{"" if sp.dims == 3 else f'<p class="muted">2D image{"" if sp.spacing_known else
+ ": no pixel spacing, so sizes and distances are in pixels"}.</p>'}
+<table><tr><th>#</th><th>Label</th><th class="num">Pred {su}</th><th class="num">Ref {su}</th>
+<th class="num">Dice</th><th class="num">HD95 {lu}</th><th class="num">ASSD {lu}</th>
 <th class="num">NSD</th><th class="num">Parts</th></tr>{"".join(rows)}</table>
 
 <h2>Findings</h2>
-<table><tr><th></th><th>Severity</th><th>Finding</th><th>Location (LPS mm)</th></tr>
+<table><tr><th></th><th>Severity</th><th>Finding</th><th>Location ({loc_unit})</th></tr>
 {findings}</table>
 {snap_html}
 <h2>Inputs</h2>

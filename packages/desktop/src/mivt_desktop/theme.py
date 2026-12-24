@@ -272,3 +272,8 @@ def icon(name: str, color: str, size: int = 16) -> QIcon:
     p.end()
     pm.setDevicePixelRatio(2.0)
     return QIcon(pm)
+
+
+def fmt_size(value: float, unit: str) -> str:
+    """A label size in its unit: mL to 2 decimals, mm² to 1, pixels whole."""
+    return f"{value:.2f}" if unit == "mL" else f"{value:.1f}" if unit == "mm²" else f"{value:.0f}"

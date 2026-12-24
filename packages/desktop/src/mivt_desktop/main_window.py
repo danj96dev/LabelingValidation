@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from mivt_core import labelops as L
 from mivt_core.buildinfo import version_string
-from mivt_core.metrics import label_diff, voxel_volume_ml
+from mivt_core.metrics import label_diff
 from mivt_core.profile import Profile, load_profile
 from mivt_core.project import Project, ProjectError, default_author
 from mivt_desktop import data as D
@@ -90,9 +90,9 @@ class _LoadTask(QRunnable):
             d = D.load_case(self.ref)
             loaded = Loaded(
                 data=d,
-                image_vtk=to_vtk(d.image, d.spacing, d.origin),
+                image_vtk=to_vtk(d.rgb if d.rgb is not None else d.image, d.spacing, d.origin),
                 overlay_vtk=overlay_images(d),
-                surfaces=build_surfaces(d),
+                surfaces=build_surfaces(d) if d.dims == 3 else {},  # 2D: no 3D view
             )
         except Exception as exc:  # noqa: BLE001 - shown in the UI
             self._emit(self.signals.failed, f"{type(exc).__name__}: {exc}")
@@ -144,6 +144,7 @@ class MainWindow(QMainWindow):
         self.current: Loaded | None = None
         self.position = (0.0, 0.0, 0.0)
         self.window_level: tuple[float, float] | None = None
+        self._wl_kind: tuple | None = None      # (colour, dims) the window was set for
         self.mode = "agreement"
         self.overlay_on = True
         self.opacity = 0.45
@@ -455,6 +456,7 @@ class MainWindow(QMainWindow):
         grid.setSpacing(1)
         self.slice_views: dict[int, SliceView] = {}
         self.rulers: dict[int, OverviewRuler] = {}
+        self._cells: dict[int, QWidget] = {}   # -1 is the 3D view
         for axis, (r, c) in ((2, (0, 0)), (0, (0, 1)), (1, (1, 0))):
             view = SliceView(axis)
             ruler = OverviewRuler(axis, self.t)
@@ -476,6 +478,7 @@ class MainWindow(QMainWindow):
             hl.addWidget(ruler)
             grid.addWidget(cell, r, c)
             self.slice_views[axis], self.rulers[axis] = view, ruler
+            self._cells[axis] = cell
         self.surface = SurfaceView()
         cell = QWidget()
         hl = QHBoxLayout(cell)
@@ -487,7 +490,17 @@ class MainWindow(QMainWindow):
         pad.setCursor(Qt.CursorShape.ArrowCursor)
         hl.addWidget(pad)
         grid.addWidget(cell, 1, 1)
+        self._cells[-1] = cell
         return w
+
+    def _set_layout(self, dims: int):
+        """Four views for a volume; one large view for a 2D image (hidden cells take no
+        space in the grid)."""
+        for key, cell in self._cells.items():
+            cell.setVisible(dims == 3 or key == 2)
+        self.rulers[2].setVisible(dims == 3)  # one slice: nothing to overview
+        if dims == 2:
+            self.active_axis = 2
 
     # ============================================================== actions & shortcuts
     def _build_actions(self):
@@ -858,7 +871,8 @@ class MainWindow(QMainWindow):
             return
         path, _ = QFileDialog.getOpenFileName(
             self, f"Add a version to {c.id}", str(c.ref.folder),
-            "Masks (*.nii.gz *.nii *.dcm);;NIfTI (*.nii.gz *.nii);;DICOM SEG (*.dcm)")
+            "Masks (*.nii.gz *.nii *.dcm *.png *.tif *.tiff *.bmp);;NIfTI (*.nii.gz *.nii);;"
+            "DICOM SEG (*.dcm);;2D masks (*.png *.tif *.tiff *.bmp)")
         if not path:
             return
         tool = "dicom-seg" if path.lower().endswith(".dcm") else "external"
@@ -995,12 +1009,13 @@ class MainWindow(QMainWindow):
     def _volumes(self) -> dict[int, float]:
         if self.edit is None:
             return {}
-        vml = float(np.prod(self.edit.d.spacing)) / 1000
-        return {v: n * vml for v, n in self.edit.counts.items()}
+        k = self.edit.d.per_voxel
+        return {v: n * k for v, n in self.edit.counts.items()}
 
     def _refresh_label_panel(self):
+        unit = self.current.data.info.size_unit if self.current is not None else "mL"
         self.label_panel.set_labels(self._label_rows(), self._volumes(),
-                                    can_add=self.project is not None)
+                                    can_add=self.project is not None, unit=unit)
         self.label_panel.set_tool(self.tool)
         self._update_size_text()
 
@@ -1054,7 +1069,11 @@ class MainWindow(QMainWindow):
         if self.current is None:
             self.label_panel.set_size_text(f"{self.brush} px")
             return
-        sp = self.current.data.spacing
+        d = self.current.data
+        if not d.info.spacing_known:
+            self.label_panel.set_size_text(f"{self.brush} px")
+            return
+        sp = d.spacing
         self.label_panel.set_size_text(f"{self.brush} px · {self.brush * min(sp[0], sp[1]):.1f} mm")
 
     def _overwrite_changed(self, on: bool):
@@ -1063,7 +1082,14 @@ class MainWindow(QMainWindow):
     def _three_d_changed(self, on: bool):
         self.three_d = bool(on)
 
+    def _in_3d(self) -> bool:
+        """3D brush and grow: only for volumes."""
+        return self.three_d and self.current is not None and self.current.data.dims == 3
+
     def _toggle_three_d(self):
+        if self.current is not None and self.current.data.dims == 2:
+            self.statusBar().showMessage("A 2D image has one slice: tools work in it.", 3000)
+            return
         self.label_panel.three_d.setChecked(not self.label_panel.three_d.isChecked())
         self.statusBar().showMessage(
             ("3D on: the brush paints a ball across slices, grow fills in 3D." if self.three_d
@@ -1162,7 +1188,7 @@ class MainWindow(QMainWindow):
         d = self.current.data
         c = L.stroke(d.prediction, pts, axis, self.brush, d.spacing, self.label_panel.active,
                      erase=self.tool == "eraser", overwrite=self.overwrite, locked=self.locked,
-                     ball=self.three_d, image=d.image, window=self.label_panel.window())
+                     ball=self._in_3d(), image=d.image, window=self.label_panel.window())
         self.edit.stroke_part(c)
         if c is not None:
             self._render_slices()
@@ -1219,7 +1245,7 @@ class MainWindow(QMainWindow):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             c = L.grow(d.prediction, d.image, self._zyx(p_mm), self.label_panel.active, tol,
-                       plane_axis=None if self.three_d else axis, overwrite=self.overwrite,
+                       plane_axis=None if self._in_3d() else axis, overwrite=self.overwrite,
                        locked=self.locked, max_voxels=d.prediction.size // 2)
         finally:
             QApplication.restoreOverrideCursor()
@@ -1230,8 +1256,8 @@ class MainWindow(QMainWindow):
                 "clicked voxel already holds a label. Lower the tolerance ( [ ) or click "
                 "elsewhere.", 6000)
             return
-        where = "in 3D" if self.three_d else "in this slice"
-        self._after_edit(c, f"Grown {where} at ± {tol:.0f}")
+        where = "in 3D" if self._in_3d() else "in this slice" if d.dims == 3 else ""
+        self._after_edit(c, " ".join(w for w in ("Grown", where, f"at ± {tol:.0f}") if w))
 
     def interpolate(self):
         """Fill the empty slices between painted slices of the active label, along the view
@@ -1241,6 +1267,10 @@ class MainWindow(QMainWindow):
         if not self._can_edit():
             return
         d = self.current.data
+        if d.dims == 2:
+            self.statusBar().showMessage("Fill between slices needs a volume; this is a 2D "
+                                         "image.", 4000)
+            return
         axis = self.active_axis
         view = ("sagittal", "coronal", "axial")[axis]
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -1277,10 +1307,15 @@ class MainWindow(QMainWindow):
         return rows[names.index(name)].value if ok else None
 
     def _ask_min_ml(self, value: int) -> float | None:
-        """Pieces smaller than this many mL are removed. A method so tests can answer it."""
+        """Pieces smaller than this size (mL, mm² or px, as the image has it) are removed.
+        A method so tests can answer it."""
+        d = self.current.data
+        unit = d.info.size_unit
+        start, decimals = {"mL": (0.1, 3), "mm²": (10.0, 1)}.get(unit, (50.0, 0))
         ml, ok = QInputDialog.getDouble(
             self, "Remove small pieces",
-            f"Remove pieces of {self.label_name(value)} smaller than (mL):", 0.1, 0.0, 1e6, 3)
+            f"Remove pieces of {self.label_name(value)} smaller than ({unit}):", start, 0.0,
+            1e9, decimals)
         return ml if ok else None
 
     def label_op(self, kind: str, value: int, target: int):
@@ -1301,7 +1336,7 @@ class MainWindow(QMainWindow):
             ml = self._ask_min_ml(value)
             if ml is None:
                 return
-            min_voxels = int(np.ceil(ml / voxel_volume_ml(d.spacing)))
+            min_voxels = int(np.ceil(ml / d.per_voxel))
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             if kind == "keep_largest":
@@ -1352,7 +1387,8 @@ class MainWindow(QMainWindow):
         self._autosave.start()
         state = self._project_case().state if self._project_case() else ""
         if what:
-            self.statusBar().showMessage(f"{what} ({change.voxels} voxels).", 2500)
+            unit = "voxels" if self.current.data.dims == 3 else "pixels"
+            self.statusBar().showMessage(f"{what} ({change.voxels} {unit}).", 2500)
         elif state in ("submitted", "accepted") and self.edit.edits == 1:
             self.statusBar().showMessage(
                 f"This case is {state}. Saving a new version puts it back in progress.", 6000)
@@ -1366,6 +1402,8 @@ class MainWindow(QMainWindow):
         if self.edit is None or not self.edit.touched or self.current is None:
             return
         labels, self.edit.touched = set(self.edit.touched), set()
+        if self.current.data.dims == 2:
+            return
         task = _SurfaceTask(self.current.data.ref.id, self.current.data, labels)
         task.signals.done.connect(self._surfaces_built)
         self.pool.start(task)
@@ -1436,7 +1474,7 @@ class MainWindow(QMainWindow):
         tmp = Path(tempfile.mkdtemp(prefix="mivt-save-"))
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            path = tmp / f"{cid}.nii.gz"
+            path = tmp / f"{cid}{D.mask_suffix(d)}"
             sitk.WriteImage(D.mask_image(d), str(path), True)
             tool = "mivt-edit:recovered" if getattr(e, "recovered", False) else "mivt-edit"
             v = self.project.save_version(cid, path, self.author, tool)
@@ -1567,7 +1605,6 @@ class MainWindow(QMainWindow):
             return
         if old_id == c.latest.id:
             return
-        import SimpleITK as sitk
 
         self.end_compare()
         if self.ui_mode == "label":
@@ -1575,11 +1612,10 @@ class MainWindow(QMainWindow):
         d = self.current.data
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            img = D._orient(sitk.ReadImage(str(self.project.version_path(c.id, old_id))))
-            old = sitk.GetArrayFromImage(img).astype(np.uint16)
+            old = D.read_mask_lps(self.project.version_path(c.id, old_id))
             if old.shape != d.prediction.shape:
                 raise ValueError(f"{old_id} is on a different grid")
-            rows = label_diff(old, d.prediction, d.spacing)
+            rows = label_diff(old, d.prediction, d.per_voxel)
             self._compare = {"case": c.id, "old": old_id, "new": c.latest.id,
                              "reference": d.reference, "mode": self.mode}
             d.reference = old
@@ -1591,7 +1627,8 @@ class MainWindow(QMainWindow):
         QApplication.restoreOverrideCursor()
         self.set_mode("agreement")
         self.review.show_compare(old_id, c.latest.id, [
-            (self.label_name(r["label"]), theme.label_color(r["label"]), r) for r in rows])
+            (self.label_name(r["label"]), theme.label_color(r["label"]), r) for r in rows],
+            unit=d.info.size_unit)
         self.statusBar().showMessage(
             f"Comparing {old_id} → {c.latest.id}: amber = added, red = removed. Esc stops.", 6000)
 
@@ -1687,11 +1724,19 @@ class MainWindow(QMainWindow):
         same_grid = (prev is not None and prev.data.shape_xyz == d.shape_xyz
                      and np.allclose(prev.data.spacing, d.spacing))
         self.current = loaded
-        if self.window_level is None:
+        kind = (d.rgb is not None, d.dims)  # colour and greyscale windows do not carry over
+        if self.window_level is None or kind != self._wl_kind:
             lo, hi = d.intensity_range
             self.window_level = (max(hi - lo, 1.0), (hi + lo) / 2)
+            self._wl_kind = kind
         if not same_grid:
             self.position = d.center_mm()
+        self._set_layout(d.dims)
+        self.label_panel.set_volume_tools(d.dims == 3)
+        self.rail.btn_interp.setEnabled(d.dims == 3)
+        self.rail.btn_interp.setToolTip(
+            "Fill between slices: fill the empty slices between painted slices of the active "
+            "label (I)" if d.dims == 3 else "Fill between slices: for volumes only")
         for axis, view in self.slice_views.items():
             view.set_case(d, loaded.image_vtk, loaded.overlay_vtk[self.mode], keep_camera=same_grid)
             self.rulers[axis].set_data(d.missed[axis], d.extra[axis], d.extent[axis])
@@ -1703,7 +1748,7 @@ class MainWindow(QMainWindow):
         self._refresh_inspector()
         self._refresh_review()
         self.slice_views[self.active_axis].setFocus()  # not the Prev button
-        self.st_image.setText(d.source)
+        self.st_image.setText(d.source + (f" · {d.note}" if d.note else ""))
         if self.ui_mode == "label":
             self._start_session()
         self._offer_recovery()
@@ -1753,8 +1798,15 @@ class MainWindow(QMainWindow):
         x, y, z = d.to_index(p_mm)
         val = d.image[z, y, x]
         pl = int(d.prediction[z, y, x])
-        parts = [f"{p_mm[0]:7.1f} {p_mm[1]:7.1f} {p_mm[2]:7.1f} mm", f"I {val:7.1f}",
-                 f"pred {self.label_name(pl) if pl else '–'}"]
+        if d.dims == 2:  # pixel row and column, and the position in mm when known
+            where = f"x {x:5d} y {y:5d} px"
+            if d.info.spacing_known:
+                where += f"  {p_mm[0]:7.1f} {p_mm[1]:7.1f} mm"
+        else:
+            where = f"{p_mm[0]:7.1f} {p_mm[1]:7.1f} {p_mm[2]:7.1f} mm"
+        value = ("RGB {} {} {}".format(*d.rgb[z, y, x]) if d.rgb is not None
+                 else f"I {val:7.1f}")
+        parts = [where, value, f"pred {self.label_name(pl) if pl else '–'}"]
         if d.reference is not None:
             rl = int(d.reference[z, y, x])
             parts.append(f"ref {self.label_name(rl) if rl else '–'}")
@@ -1839,13 +1891,13 @@ class MainWindow(QMainWindow):
             return
         d = self.current.data
         res = self.results.get(d.ref.id)
-        vml = float(np.prod(d.spacing)) / 1000
+        k = d.per_voxel
         names = {lab: self.label_name(lab) for lab in d.labels}
         stats: dict[int, dict] = {}
         for lab in d.labels:
-            stats[lab] = {"pred_ml": float((d.prediction == lab).sum()) * vml,
-                          "ref_ml": (float((d.reference == lab).sum()) * vml
-                                     if d.reference is not None else None)}
+            stats[lab] = {"pred": float((d.prediction == lab).sum()) * k,
+                          "ref": (float((d.reference == lab).sum()) * k
+                                  if d.reference is not None else None)}
         if res:
             failed_dice = {f.get("label") for f in res["findings"] if f["check"] == "compare.dice"}
             for lr in res["labels"]:
@@ -1853,9 +1905,12 @@ class MainWindow(QMainWindow):
                 names[lr["label"]] = self.label_name(lr["label"], lr["name"])
                 if lr.get("comparison"):
                     s["dice"] = lr["comparison"]["dice"]
-                    s["hd95"] = lr["comparison"]["hd95_mm"]
+                    cmp = lr["comparison"]
+                    s["hd95"] = cmp.get("hd95_mm") if cmp.get("hd95_mm") is not None \
+                        else cmp.get("hd95_px")
                     s["dice_fail"] = lr["label"] in failed_dice
-        self.inspector.set_labels(sorted(stats), names, stats)
+        self.inspector.set_labels(sorted(stats), names, stats, d.info.size_unit,
+                                  d.info.length_unit)
         self.visible = self.inspector.visible_labels()
         if res:
             c = res["counts"]

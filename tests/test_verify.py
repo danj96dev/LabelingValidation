@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from conftest import write_mask
 from mivt_core.cli import main
+from mivt_core.metrics import METRIC_SPEC_VERSION
 from mivt_core.phantoms import (
     DEMO_SPHERE_RADIUS_MM,
     DEMO_SPHERE_SHIFT_MM,
@@ -66,7 +67,7 @@ def test_ver_provenance_identifies_inputs_and_profile(demo):
     assert [i.role for i in p.inputs] == ["image", "prediction", "reference"]
     assert all(len(i.sha256) == 64 for i in p.inputs)
     assert p.profile_sha256 == load_profile(demo["profile"]).sha256()
-    assert p.metric_spec_version == "1" and p.limitations
+    assert p.metric_spec_version == METRIC_SPEC_VERSION and p.limitations
 
 
 @pytest.mark.req("VER-5")

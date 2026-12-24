@@ -139,15 +139,15 @@ def test_label_diff_between_versions():
     new[old == 3] = 0
     new[2:6, 2:6, 6:8] = 1                                # 32 added
     new[0, 0, 0] = 2                                      # new label
-    rows = {r["label"]: r for r in label_diff(old, new, (1.0, 1.0, 1.0))}
+    rows = {r["label"]: r for r in label_diff(old, new, 0.001)}
     assert set(rows) == {1, 2, 3}
-    assert rows[1]["added_ml"] == pytest.approx(0.032) and rows[1]["removed_ml"] == 0
+    assert rows[1]["added"] == pytest.approx(0.032) and rows[1]["removed"] == 0
     assert rows[1]["dice"] == pytest.approx(2 * 64 / (64 + 96))
-    assert rows[3]["new_ml"] == 0 and rows[3]["dice"] == 0
-    assert rows[2]["old_ml"] == 0
-    assert label_diff(old, old, (1, 1, 1))[0]["dice"] == 1.0
+    assert rows[3]["new"] == 0 and rows[3]["dice"] == 0
+    assert rows[2]["old"] == 0
+    assert label_diff(old, old, 0.001)[0]["dice"] == 1.0
     with pytest.raises(ValueError):
-        label_diff(old, new[:5], (1, 1, 1))
+        label_diff(old, new[:5], 0.001)
 
 
 @pytest.mark.req("EDT-15")

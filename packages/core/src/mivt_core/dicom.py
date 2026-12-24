@@ -114,7 +114,38 @@ def read_series(folder: str | Path, uid: str | None = None) -> sitk.Image:
     s = pick_series(folder, uid)
     r = sitk.ImageSeriesReader()
     r.SetFileNames([str(f) for f in s.files])
-    return r.Execute()
+    img = r.Execute()
+    if len(s.files) == 1:  # a 2D image (X-ray, ...): spacing from the header, see below
+        spacing = _pixel_spacing(s.files[0])
+        if spacing is not None:
+            img.SetSpacing((*spacing, *img.GetSpacing()[2:]))
+    return img
+
+
+def _pixel_spacing(path: Path) -> tuple[float, float] | None:
+    """(column, row) spacing in mm: Pixel Spacing, else Imager Pixel Spacing (projection
+    images: measured at the detector, so it includes the geometric magnification)."""
+    import pydicom
+
+    ds = pydicom.dcmread(str(path), stop_before_pixels=True, specific_tags=[
+        "PixelSpacing", "ImagerPixelSpacing"])
+    for key in ("PixelSpacing", "ImagerPixelSpacing"):
+        v = ds.get(key)
+        if v is not None and len(v) == 2 and float(v[0]) > 0 and float(v[1]) > 0:
+            return float(v[1]), float(v[0])  # DICOM gives row spacing first
+    return None
+
+
+def display_facts(folder: str | Path, uid: str | None = None) -> tuple[bool, bool]:
+    """(spacing known, inverted) for the series that would be read: a single image without
+    Pixel Spacing has no physical size, and MONOCHROME1 shows low values bright."""
+    import pydicom
+
+    s = pick_series(folder, uid)
+    ds = pydicom.dcmread(str(s.files[0]), stop_before_pixels=True,
+                         specific_tags=["PhotometricInterpretation"])
+    invert = str(ds.get("PhotometricInterpretation", "")).strip() == "MONOCHROME1"
+    return _pixel_spacing(s.files[0]) is not None, invert
 
 
 def series_sha256(folder: str | Path, uid: str | None = None) -> tuple[str, int]:

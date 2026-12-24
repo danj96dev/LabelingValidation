@@ -231,7 +231,7 @@ class LabelPanel(QWidget):
         self.table = _Table(["Key", "Label", "mL", "", ""], right=(2,))
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        for col, w in ((0, 34), (2, 58), (3, 26), (4, 26)):
+        for col, w in ((0, 34), (2, 70), (3, 26), (4, 26)):  # 2: up to 7 digits of pixels
             h.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(col, w)
         self.table.horizontalHeaderItem(3).setToolTip("Shown in the views")
@@ -339,11 +339,17 @@ class LabelPanel(QWidget):
         self.hint.setWordWrap(True)
         opts.addWidget(self.hint)
         lay.addLayout(opts)
+        self.unit = "mL"   # of the size column
+        self.volume = True  # False for a 2D image: no 3D options
         self.tool = "brush"
         self.set_tool("brush")
 
     # ------------------------------------------------------------ labels
-    def set_labels(self, rows: list[LabelRow], volumes: dict[int, float], can_add: bool):
+    def set_labels(self, rows: list[LabelRow], volumes: dict[int, float], can_add: bool,
+                   unit: str = "mL"):
+        """`volumes`: each label's size in `unit` (mL, mm² or px)."""
+        self.unit = unit
+        self.table.horizontalHeaderItem(2).setText(unit)
         known = {r.value for r in rows}
         self.rows = sorted(rows, key=lambda r: (r.group or "", r.value))
         self.volumes = volumes
@@ -373,7 +379,8 @@ class LabelPanel(QWidget):
             name.setToolTip(f"{row.name} (value {row.value})"
                             + (f", group {row.group}" if row.group else ""))
             vol = self.volumes.get(row.value)
-            ml = self.table.item_at(r, 2, "–" if not vol else f"{vol:.2f}", mono=True,
+            ml = self.table.item_at(r, 2, "–" if not vol else theme.fmt_size(vol, self.unit),
+                                    mono=True,
                                     align=Qt.AlignmentFlag.AlignVCenter
                                     | Qt.AlignmentFlag.AlignRight)
             if not vol:
@@ -396,12 +403,17 @@ class LabelPanel(QWidget):
         it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table.setItem(r, c, it)
 
+    def set_volume_tools(self, on: bool):
+        """3D options only for volumes."""
+        self.volume = on
+        self.set_tool(self.tool)
+
     def set_volumes(self, volumes: dict[int, float]):
         self.volumes = volumes
         for r, row in enumerate(self.rows):
             vol = volumes.get(row.value)
             it = self.table.item(r, 2)
-            it.setText("–" if not vol else f"{vol:.2f}")
+            it.setText("–" if not vol else theme.fmt_size(vol, self.unit))
             it.setForeground(QColor(self.t.text if vol else self.t.muted))
 
     def set_active(self, value: int):
@@ -464,7 +476,7 @@ class LabelPanel(QWidget):
             w.setVisible(sized)
         for w in (self.tol_caption, self.tol_slider, self.tol_text):
             w.setVisible(tool == "grow")
-        self.three_d.setVisible(tool in ("brush", "eraser", "grow"))
+        self.three_d.setVisible(tool in ("brush", "eraser", "grow") and self.volume)
         self.three_d.setText("Grow in 3D, across slices  (D)" if tool == "grow"
                              else "3D ball across slices  (D)")
         self.overwrite.setVisible(tool != "pointer")

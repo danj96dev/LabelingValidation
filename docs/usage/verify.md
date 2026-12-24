@@ -9,7 +9,7 @@ mivt report result.json [-o report.html] [--no-snapshots]
 | Input | Effect |
 |---|---|
 | `PREDICTION` only | single-mask checks: label map, volumes, components, orientation, header cross-check |
-| `--image` | also checks that the mask is on the image's voxel grid. A file, or a folder holding a DICOM series ([DICOM](dicom.md)) |
+| `--image` | also checks that the mask is on the image's voxel grid. A file (NIfTI, NRRD, MHA, PNG, JPEG, TIFF, BMP), or a folder holding a DICOM series ([DICOM](dicom.md)). For 2D images see [2D images](images-2d.md) |
 | `--reference` | also computes the [comparison metrics](../reference/metrics.md) per label and applies thresholds |
 | `--profile` | the [rules](../reference/profile.md); without it, metrics are reported but no thresholds are applied |
 
@@ -51,16 +51,18 @@ and no scripts. It contains:
 
 ## Result file
 
-`result.json` follows schema version 1 (`mivt_core/schemas.py`):
+`result.json` follows schema version 2 (`mivt_core/schemas.py`):
 
 | Field | Contents |
 |---|---|
 | `verdict`, `counts` | pass/fail and the number of findings per severity |
+| `space` | `dims` (2 or 3) and `spacing_known`: whether lengths are mm or pixels ([2D images](images-2d.md#pixels-and-millimetres)) |
 | `findings[]` | `check` id, `severity`, `message`, and optional `label`, `value`, `limit` |
-| `labels[]` | per label: prediction and reference stats (voxels, mL, components, bounding box) and `comparison` metrics |
+| `labels[]` | per label: prediction and reference stats (voxels, `volume_ml` or `area_mm2`, components, bounding box) and `comparison` metrics (`*_mm`, or `*_px` without a pixel spacing) |
 | `provenance` | SHA-256 of every input, profile and profile hash, metric spec version, tool and library versions, platform, timestamps, limitations |
 
-Two runs on the same inputs produce identical results apart from timestamps; a test enforces this.
+Two runs on the same inputs produce identical results apart from timestamps; a test enforces this. Version 2 added
+`space` and the 2D fields. Version 1 results still load.
 
 ## Check ids
 
@@ -71,6 +73,8 @@ Two runs on the same inputs produce identical results apart from timestamps; a t
 | `geometry.qform_sform_conflict` | warning | NIfTI qform and sform disagree |
 | `geometry.anisotropy`, `geometry.oblique` | warning | surface metrics less reliable / oblique volume |
 | `mask.dtype` | error | mask is not an integer image |
+| `mask.binary_255` | info | a 2D mask saved as 0/255 was read as label 1 |
 | `labels.unexpected` / `labels.missing` | error | label map violations |
-| `labels.volume_range` / `labels.components` | error | profile limits |
+| `labels.volume_range` / `labels.area_range` / `labels.components` | error | profile limits |
 | `compare.<metric>` | error | threshold failed, or metric undefined |
+| `compare.<metric>` | info | a limit in mm on an image without pixel spacing (or in px on one with), not applied |

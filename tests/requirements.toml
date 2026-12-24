@@ -297,3 +297,31 @@ text = "The 3D brush paints a ball that is round in millimetres across slices, t
 [EDT-15]
 area = "Editing"
 text = "Two versions of a case can be compared: per label the volume before and after, added and removed volume and Dice, and in the views added and removed voxels; leaving the comparison restores the case as it was."
+
+[IMG-1]
+area = "2D images"
+text = "PNG, JPEG, TIFF and BMP images open as cases: in case folders (image / prediction / reference files) or as a flat folder of images with masks in masks/ and references in reference/, one case per image; JPEG is never read as a mask."
+
+[IMG-2]
+area = "2D images"
+text = "Colour images are shown in colour; tools, intensity ranges and growing work on their brightness; masks are always greyscale label images and a colour mask is refused."
+
+[IMG-3]
+area = "2D images"
+text = "When an image has no pixel spacing (PNG, JPEG, ...), sizes and distances are reported in pixels and never in mm: in results (*_px fields, space.spacing_known = false), the CLI, the report and the desktop; limits in mm are not applied to it (an info finding says so) and limits in pixels are."
+
+[IMG-4]
+area = "2D images"
+text = "Metrics on a 2D image (a one-slice volume) take boundaries in the image plane; a 2D image with a known pixel spacing reports areas in mm² and distances in mm."
+
+[IMG-5]
+area = "2D images"
+text = "A single DICOM image (X-ray, ...) takes its pixel spacing from Pixel Spacing, else Imager Pixel Spacing, and has none without them; a MONOCHROME1 image is shown inverted."
+
+[IMG-6]
+area = "2D images"
+text = "Masks of 2D image files are saved as PNG versions (.seg.png) on the image grid; TIFF and BMP masks are stored as PNG; a 0/255 mask is read as label 1, with a note."
+
+[IMG-7]
+area = "2D images"
+text = "The desktop shows a 2D image in one large view, without patient orientation letters or 3D view; 3D-only tools (3D brush, grow in 3D, fill between slices) are off for it."

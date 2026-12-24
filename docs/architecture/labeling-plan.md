@@ -128,7 +128,7 @@ my-project/
 |---|---|---|
 | DICOM read/write | pydicom | MIT |
 | DICOM SEG | highdicom | MIT |
-| Image files (PNG/JPEG/TIFF) | SimpleITK (already bundled); Pillow if needed | Apache-2.0 / MIT-CMU |
+| Image files (PNG/JPEG/TIFF/BMP) | SimpleITK (already bundled); Pillow was not needed | Apache-2.0 |
 | Slice interpolation, region growing | own shape-based interpolation (SciPy distance transforms); SimpleITK `ConnectedComponent` | BSD / Apache-2.0 |
 | Model inference (later) | ONNX Runtime, or torch per ADR 0002 | MIT / BSD |
 | Pathology (L9, if ever) | tiffslide or OpenSlide | BSD / LGPL-2.1 |
@@ -234,6 +234,35 @@ decisions, is in `.impeccable/surfaces/label-mode.md`, and the chosen sketch is 
   apart for colour-blind users. `labels.<n>.color` stays stored and unused.
 - **The edit state moved to the right of the status bar**, as a permanent widget: temporary messages hid it.
 
+### Decisions made in L4 (2026-12-24)
+
+- **A 2D image is a one-slice volume everywhere** (`io.as_volume`), as planned. Metrics, tools, overlays and
+  versions share the 3D code. `ImageInfo` (`dims`, `components`, `spacing_known`, `invert`) carries what the grid
+  does not say.
+- **Metric spec version 2 (MET-2D).** A one-slice volume takes its boundary in the plane. Otherwise every pixel
+  touched "outside" above and below, and surface metrics were wrong for 2D. 3D results do not change.
+- **Pixel units are explicit fields, not relabelled mm.** Without a spacing, distances go in `hd_px`,
+  `hd95_px` and `assd_px`, and the `*_mm` fields are `null`. Result schema version 2 adds `space`
+  (`dims`, `spacing_known`). Profiles get `*_max_px` limits and `nsd_tolerance_px`. A limit in the unit that does
+  not apply is skipped with an info finding, so one profile can serve a mixed dataset. Version 1 results still load.
+- **Which files have a spacing:** NIfTI, NRRD, MHA and DICOM images with Pixel Spacing (else Imager Pixel Spacing)
+  do. PNG, JPEG and BMP do not. TIFF counts as having none: its resolution tags are DPI for printing, not
+  anatomy.
+- **Flat folders of images are datasets.** 2D data usually comes as `images/` plus `masks/`, so a folder of
+  images with `masks/` and `reference/` subfolders gives one case per image, named by the file name. Folder-per-case
+  layouts keep working with `image.png` and so on.
+- **0/255 masks are read as label 1**, with an info finding and a note in the status bar. They are the most
+  common 2D mask format, and treating 255 as a label value would hide them (values over 199 are reserved for
+  overlays). Colour masks are refused with a clear message rather than guessed at.
+- **Colour is display only.** Tools and intensity ranges use BT.601 brightness, and masks stay scalar. Window and
+  level apply to colour as contrast and brightness. The window resets when switching between colour and greyscale.
+- **2D masks are saved as PNG** (`.seg.png`), so they open in any image tool. TIFF and BMP masks are converted on
+  import. A single DICOM image is a one-slice series, so its masks stay NIfTI on the series grid, as for DICOM SEG.
+- **One large view, no orientation letters, no 3D view** for 2D. 3D-only tools (3D brush, grow in 3D, fill between
+  slices) are hidden or disabled.
+- **Not done in L4:** multi-frame images (cine, video) with a frame strip, and TIFF resolution as spacing. Both
+  wait for a customer dataset. Whole-slide pathology stays in L9.
+
 ### Decisions made for DICOM (2026-12-23)
 
 - **Done before L2 at the user's request.** The milestones stay in their order otherwise.
@@ -279,7 +308,7 @@ Update this table at the end of every session.
 | L1 | done | `mivt_core.project`, `mivt project` CLI, review states in the queue, Review and History panel, CSV export, [guide with screenshots](../usage/projects.md), [format](../reference/project-format.md); requirements PRJ-1..9, UI-3 (2026-12-23) |
 | L2 | done | Label mode: tool rail (pointer, brush, eraser, fill), label list (keys, eye, lock, add label, search), paint-over rule, undo/redo, save as version on the source grid, re-verify, autosave and recovery, unsaved-edits prompt; `mivt_core.labelops`; [guide with screenshots](../usage/labeling.md); requirements EDT-1..9. One brush move on 512×512×400 takes well under 10 ms (2026-12-23) |
 | L3 | done | fill between slices (I), Grow (G, 2D/3D, tolerance), 3D ball brush (D), intensity range for brush/eraser/fill (Shift+I, Sample), keep largest piece, remove small pieces, merge, clear; version comparison in the app (CHANGES, agreement overlay) and `mivt project compare`; [guide](../usage/labeling.md#5-label-faster); requirements EDT-10..15 (2026-12-23) |
-| L4 | not started | |
+| L4 | done | 2D images: PNG, JPEG, TIFF, BMP and single DICOM images; flat image folders with `masks/`; colour display; one large view; pixel units (result schema 2, metric spec 2, `*_px` limits); 0/255 masks; PNG versions; `mivt demo-data --2d`; [guide](../usage/images-2d.md); requirements IMG-1..7. Multi-frame images not done (2026-12-24) |
 | L5 | in part | done 2026-12-23: DICOM series as case images (largest series when several), DICOM SEG export and import (desktop, CLI, projects), `mivt dicom`, [guide](../usage/dicom.md); requirements DCM-1..8. Open: series picker in the app, RTSTRUCT import, pseudonymised export, enhanced multi-frame images, sending series to a server |
 | L6 | not started | |
 | L7 | not started | |

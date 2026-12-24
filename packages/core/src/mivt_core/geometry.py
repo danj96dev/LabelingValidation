@@ -52,16 +52,20 @@ def same_grid(a: sitk.Image, b: sitk.Image, role_a: str, role_b: str,
     return out
 
 
-def orientation_findings(img: sitk.Image, role: str, tol: GeometryTolerance) -> list[Finding]:
+def orientation_findings(img: sitk.Image, role: str, tol: GeometryTolerance,
+                         dims: int = 3) -> list[Finding]:
+    """Anisotropy and oblique checks. A 2D image (or one-slice volume) has no meaningful
+    spacing across the slice, so only the in-plane spacing counts."""
     out = []
-    sp = img.GetSpacing()
+    sp = img.GetSpacing()[:2] if dims == 2 else img.GetSpacing()
     ratio = max(sp) / min(sp)
     if ratio > tol.max_anisotropy:
         out.append(Finding(check="geometry.anisotropy", severity="warning",
                            message=f"{role}: voxel anisotropy {ratio:.2f} exceeds "
                                    f"{tol.max_anisotropy} (surface metrics are less reliable)",
                            value=ratio, limit=tol.max_anisotropy))
-    d = np.abs(np.array(img.GetDirection()).reshape(3, 3))
+    n = img.GetDimension()
+    d = np.abs(np.array(img.GetDirection()).reshape(n, n))
     if np.max(np.abs(d - np.round(d))) > 1e-3:
         out.append(Finding(check="geometry.oblique", severity="warning",
                            message=f"{role}: direction matrix is not axis-aligned (oblique)"))

@@ -85,14 +85,16 @@ def to_vtk(arr_zyx: np.ndarray, spacing, origin, share: bool = False) -> vtkImag
     """With `share`, the VTK image uses the array's memory: edits to the (contiguous) array
     show after `Modified()`. The array must outlive the image."""
     img = vtkImageData()
-    z, y, x = arr_zyx.shape
+    z, y, x = arr_zyx.shape[:3]
+    comps = arr_zyx.shape[3] if arr_zyx.ndim == 4 else 1  # colour: z, y, x, 3
     img.SetDimensions(x, y, z)
     img.SetSpacing(spacing)
     img.SetOrigin(origin)
     if share and not arr_zyx.flags.c_contiguous:
         raise ValueError("a shared array must be C-contiguous")
-    flat = arr_zyx.reshape(-1) if share else np.ascontiguousarray(arr_zyx).ravel()
-    img.GetPointData().SetScalars(numpy_to_vtk(flat, deep=not share))
+    flat = arr_zyx.reshape(-1, comps) if share else np.ascontiguousarray(arr_zyx).reshape(-1, comps)
+    img.GetPointData().SetScalars(numpy_to_vtk(flat if comps > 1 else flat.ravel(),
+                                               deep=not share))
     return img
 
 
@@ -231,6 +233,7 @@ class SliceView(_View):
         if not keep_camera:
             self.reset_camera()
         self._texts["badge"].SetInput("oblique: shown on nearest axes" if d.oblique else "")
+        self._texts["title"].SetInput(AXIS_NAMES[self.axis] if d.dims == 3 else "Image")
         self._place_texts()
 
     def set_overlay(self, overlay_vtk: vtkImageData, lut: vtkLookupTable, visible: bool):
@@ -290,8 +293,14 @@ class SliceView(_View):
         idx = self.data.to_index(p_mm)[self.axis]
         n = self.data.shape_xyz[self.axis]
         name = "xyz"[self.axis]
-        self._texts["index"].SetInput(
-            f"{name} {idx + 1} / {n}  ·  {self.data.spacing[self.axis]:.2f} mm")
+        if self.data.dims == 2:  # one image: its size, and the pixel size when known
+            x, y, _ = self.data.shape_xyz
+            px = (f"  ·  {self.data.spacing[0]:.3g} mm/px" if self.data.info.spacing_known
+                  else "")
+            self._texts["index"].SetInput(f"{x} × {y} px{px}")
+        else:
+            self._texts["index"].SetInput(
+                f"{name} {idx + 1} / {n}  ·  {self.data.spacing[self.axis]:.2f} mm")
 
     def set_tool(self, tool: str, ring_mm: float = 0.0, color: str = "#E6EDF3"):
         """`ring_mm` is the brush radius; 0 hides the ring (pointer and fill)."""
@@ -331,7 +340,8 @@ class SliceView(_View):
         t["index"].SetDisplayPosition(int(w - pad), int(h - pad - 14 * self._dpr()))
         t["badge"].GetTextProperty().SetColor(*_rgb("#E3B341"))
         t["badge"].SetDisplayPosition(int(pad), int(pad))
-        letters = _LETTERS[self.axis]
+        # A 2D image has no known patient orientation: no L/R/A/P letters.
+        letters = _LETTERS[self.axis] if self.data is None or self.data.dims == 3 else "    "
         for key, ch, pos in (("L", letters[0], (pad, h / 2)), ("R", letters[1], (w - pad, h / 2)),
                              ("T", letters[2], (w / 2, h - pad - 14 * self._dpr())),
                              ("B", letters[3], (w / 2, pad + 14 * self._dpr()))):

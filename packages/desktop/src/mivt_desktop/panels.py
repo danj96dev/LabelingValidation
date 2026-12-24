@@ -387,8 +387,13 @@ class Inspector(QWidget):
         self.sev_delegate.t = t
 
     # --- labels -------------------------------------------------------------------------------
-    def set_labels(self, labels: list[int], names: dict[int, str], stats: dict[int, dict]):
+    def set_labels(self, labels: list[int], names: dict[int, str], stats: dict[int, dict],
+                   size_unit: str = "mL", length_unit: str = "mm"):
+        """stats per label: pred / ref size (in `size_unit`), dice, hd95 (in `length_unit`)."""
         self._building = True
+        for col, text in ((2, f"Pred {size_unit}"), (3, f"Ref {size_unit}")):
+            self.labels.horizontalHeaderItem(col).setText(text)
+        self.labels.horizontalHeaderItem(5).setToolTip(f"95% Hausdorff distance ({length_unit})")
         self._label_ids = labels
         self.labels.setRowCount(len(labels))
         for r, lab in enumerate(labels):
@@ -399,11 +404,11 @@ class Inspector(QWidget):
             name.setData(Qt.ItemDataRole.DecorationRole, _swatch(lab))
             name.setToolTip(f"{names.get(lab, f'label_{lab}')} (value {lab})")
             s = stats.get(lab, {})
-            for col, key, fmt in ((2, "pred_ml", "{:.2f}"), (3, "ref_ml", "{:.2f}"),
-                                  (4, "dice", "{:.3f}"), (5, "hd95", "{:.2f}")):
+            for col, key in ((2, "pred"), (3, "ref"), (4, "dice"), (5, "hd95")):
                 v = s.get(key)
-                self.labels.item_at(r, col, "–" if v is None else fmt.format(v), mono=True,
-                                    align=RIGHT)
+                text = ("–" if v is None else theme.fmt_size(v, size_unit) if col < 4
+                        else f"{v:.3f}" if col == 4 else f"{v:.2f}")
+                self.labels.item_at(r, col, text, mono=True, align=RIGHT)
             if s.get("dice_fail"):
                 self.labels.item(r, 4).setForeground(QColor(self.t.red))
         self.labels.setFixedHeight(28 + 26 * max(len(labels), 1))

@@ -7,14 +7,16 @@ offline. Optionally, it can send jobs to a self-hosted mivt server, and only aft
 **Labeling:** paint and correct masks in the app: brush, eraser, fill, fill between slices, region growing, 3D brush, threshold painting, clean-up, undo, and version comparison ([Label a dataset](docs/usage/labeling.md)).
 **Labeling projects** keep every mask as a version and record review decisions (submit, needs fix, accept); see
 [projects and review](docs/usage/projects.md). **DICOM** series open as images, and masks go in and out as DICOM
-SEG; see [DICOM](docs/usage/dicom.md). **In development:** 2D and colour images,
-RTSTRUCT, object annotations and model pre-labels. See the [labeling plan](docs/architecture/labeling-plan.md).
+SEG; see [DICOM](docs/usage/dicom.md). **2D images** (PNG, JPEG, TIFF, X-rays, colour photos) open in one view,
+with sizes and distances in pixels when there is no pixel spacing; see [2D images](docs/usage/images-2d.md).
+**In development:** RTSTRUCT, object annotations and model pre-labels. See the [labeling plan](docs/architecture/labeling-plan.md).
 
 > Research and engineering QA only. **Not for diagnostic use.** `mivt` is a working name.
 
 ```sh
 uv sync
 uv run mivt demo-data --cases 8 demo/mivt-demo      # synthetic cases with planted defects
+uv run mivt demo-data --2d demo/mivt-2d             # synthetic radiographs and photos
 uv run python -m mivt_desktop demo/mivt-demo        # open them in the desktop app
 uv run mivt verify demo/mivt-demo/case_002/prediction.nii.gz \
     --reference demo/mivt-demo/case_002/reference.nii.gz \

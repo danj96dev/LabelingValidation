@@ -253,19 +253,21 @@ class ReviewPanel(QWidget):
         if 0 < r < len(self._versions):
             self.compareRequested.emit(self._versions[r])
 
-    def show_compare(self, old: str, new: str, rows: list[tuple[str, str, dict]]):
-        """rows: (label name, colour, label_diff entry)."""
+    def show_compare(self, old: str, new: str, rows: list[tuple[str, str, dict]],
+                     unit: str = "mL"):
+        """rows: (label name, colour, label_diff entry in `unit`)."""
+        f = lambda v: theme.fmt_size(v, unit)  # noqa: E731
         self.compare_pair.setText(f"{old} → {new}")
         self.compare_table.setRowCount(len(rows))
         changed = 0
         for r, (name, color, d) in enumerate(rows):
             it = self.compare_table.item_at(r, 0, name)
             it.setData(Qt.ItemDataRole.DecorationRole, _dot(color))
-            tip = (f"added {d['added_ml']:.2f} mL, removed {d['removed_ml']:.2f} mL")
+            tip = f"added {f(d['added'])} {unit}, removed {f(d['removed'])} {unit}"
             it.setToolTip(tip)
             right = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight
-            self.compare_table.item_at(r, 1, f"{d['old_ml']:.2f}", mono=True, align=right)
-            self.compare_table.item_at(r, 2, f"{d['new_ml']:.2f}", mono=True, align=right)
+            self.compare_table.item_at(r, 1, f(d["old"]), mono=True, align=right)
+            self.compare_table.item_at(r, 2, f(d["new"]), mono=True, align=right)
             dice = self.compare_table.item_at(r, 3, f"{d['dice']:.3f}", mono=True, align=right)
             dice.setToolTip(tip)
             changed += d["dice"] < 1.0
@@ -273,7 +275,7 @@ class ReviewPanel(QWidget):
         self.compare_note.setText(
             ("No label changed" if not changed else
              f"{changed} label{'s' * (changed != 1)} changed")
-            + f" · mL · amber = added in {new}, red = removed")
+            + f" · {unit} · amber = added in {new}, red = removed")
         self.compare_note.setToolTip(
             f"In the views, amber hatching marks voxels added in {new} and red hatching voxels "
             f"removed since {old}. The strip beside each view marks the slices that changed.")

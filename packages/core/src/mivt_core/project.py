@@ -6,7 +6,8 @@ A project is a folder that mivt owns. It points at a data folder and never write
       mivt-project.toml        # name, data folder, profile, label schema, review policy
       annotations/<case>/
         history.jsonl          # one line per saved version
-        v0001.seg.nii.gz       # the mask of each version; never overwritten
+        v0001.seg.nii.gz       # the mask of each version; never overwritten (.seg.png
+                               # for 2D images)
       reviews.jsonl            # submit / accept / needs fix / reopen / comment, append-only
 
 Saving creates a new version file and appends one line to the case's history. Review
@@ -338,8 +339,16 @@ class Project:
         name = mask.name.lower()
         if name.endswith(".dcm"):  # DICOM SEG: convert onto the case's series first
             return self._save_seg(c, mask, author, tool, note)
-        if not name.endswith((".nii.gz", ".nii")):
-            raise ProjectError("versions are NIfTI masks (.nii.gz or .nii) or DICOM SEG (.dcm)")
+        if name.endswith((".tif", ".tiff", ".bmp")):  # 2D masks are kept as PNG
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as tmp:
+                png = Path(tmp) / "mask.png"
+                sitk.WriteImage(sitk.ReadImage(str(mask)), str(png))
+                return self.save_version(case_id, png, author, tool, note)
+        if not name.endswith((".nii.gz", ".nii", ".png")):
+            raise ProjectError("versions are NIfTI masks (.nii.gz or .nii), PNG masks of 2D "
+                               "images (.png) or DICOM SEG (.dcm)")
         grid_src = c.ref.image or c.ref.prediction
         if grid_src is not None:
             why = grid_difference(image_grid(mask), image_grid(grid_src))
@@ -347,7 +356,8 @@ class Project:
                 raise ProjectError(f"mask is not on the case grid ({why})")
         n = len(c.versions) + 1
         vid = f"v{n:04d}"
-        suffix = ".seg.nii.gz" if name.endswith(".nii.gz") else ".seg.nii"
+        suffix = (".seg.nii.gz" if name.endswith(".nii.gz") else
+                  ".seg.png" if name.endswith(".png") else ".seg.nii")
         d = self.case_dir(case_id)
         d.mkdir(parents=True, exist_ok=True)
         target = d / f"{vid}{suffix}"

@@ -1,13 +1,14 @@
 # Metric specification
 
-**Spec version 1.** It is implemented in `mivt_core/metrics.py` (`METRIC_SPEC_VERSION`) and recorded in every result's
+**Spec version 2.** It is implemented in `mivt_core/metrics.py` (`METRIC_SPEC_VERSION`) and recorded in every result's
 provenance. Changing any definition below requires a new spec version. Tests cite the IDs (`MET-*`).
 
 ## Conventions
 
 - *P* = prediction voxels and *R* = reference voxels for one label. \|·\| is the voxel count.
 - Both masks must be on the **same voxel grid** (`geometry.*` checks). Nothing is ever resampled.
-- Distances are Euclidean in **mm**, using voxel spacing. Arithmetic is float64.
+- Distances are Euclidean in **mm**, using voxel spacing. Arithmetic is float64. For 2D images without a pixel
+  spacing they are in pixels instead: see [MET-2D](#met-2d-2d-images-and-pixel-units).
 
 ## Definitions
 
@@ -29,6 +30,25 @@ provenance. Changing any definition below requires a new spec version. Tests cit
 !!! note "Why this HD95"
     "HD95" has several definitions in the literature. This one, the maximum of the two directed 95th percentiles, matches
     the common MONAI and DeepMind `surface-distance` behaviour. A pooled percentile over both sets gives different numbers.
+
+## MET-2D: 2D images and pixel units
+
+A 2D image (PNG, JPEG, a single DICOM image, a 2D NIfTI) is handled as a volume of one slice, so all
+definitions above apply, with these changes:
+
+| | 2D image |
+|---|---|
+| Boundary ∂X | only the four in-plane face neighbours count. Above and below the slice is not "outside", otherwise every pixel would be a boundary pixel |
+| Size | area in mm² (`area_mm2`) when the pixel spacing is known, else the pixel count (`voxels`). `volume_ml` and `volume_diff_ml` are `null` |
+| Distances without pixel spacing | computed on a unit grid, reported in pixels in `hd_px`, `hd95_px`, `assd_px`; the `*_mm` fields are `null` |
+| NSD tolerance without pixel spacing | τ = profile `nsd_tolerance_px` (default 2), recorded as `nsd_tolerance_px` |
+
+The result's `space` says which applies: `dims` (2 or 3) and `spacing_known`. A pixel spacing is known for NIfTI,
+NRRD and MHA files, and for DICOM images with Pixel Spacing or Imager Pixel Spacing. It is never known for PNG,
+JPEG, BMP and TIFF.
+
+Version 2 of this specification added MET-2D. Results of 3D volumes are the same as in version 1. A one-slice volume
+now has an in-plane boundary, where version 1 counted every pixel.
 
 ## MET-EMPTY: empty masks
 
@@ -56,5 +76,7 @@ These are also written into every result as `provenance.limitations`.
 | `test_met_hd_concentric_spheres` | HD and ASSD ≈ \|r₁ − r₂\| within one voxel diagonal |
 | `test_prop_*` | symmetry, bounds, identity and translation invariance on random masks (Hypothesis) |
 | `test_geo_orientation_invariance` | results do not depend on storage orientation |
+| `test_pixels_without_spacing` | 2D without spacing: HD of a square shifted by 3 px is exactly 3 px; no mm value is reported |
+| `test_2d_boundary_and_known_spacing` | the 2D boundary is the outline; with a spacing, areas are in mm² and HD in mm |
 
 The suite was checked by mutation: swapping the spacing order, or breaking the empty-mask rule, makes these tests fail.

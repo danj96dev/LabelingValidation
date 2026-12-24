@@ -32,11 +32,13 @@ and [ADR 0003](decisions/0003-labeling-and-general-images.md).
 | L1 | Projects, versions, review states | done: [projects and review](usage/projects.md), [format](reference/project-format.md) |
 | L2 | Mask editing (3D) | done: [Label a dataset](usage/labeling.md) |
 | L3 | Productive mask tools | done: [Label faster](usage/labeling.md#5-label-faster), [compare versions](usage/labeling.md#8-compare-versions) |
+| L4 | General 2D images | done: [2D images](usage/images-2d.md): PNG, JPEG, TIFF, BMP and single DICOM images, colour, results in pixels without a pixel spacing |
 | L5 | DICOM | in part: [DICOM series and DICOM SEG](usage/dicom.md); series picker, RTSTRUCT and pseudonymised export to come |
 
 Masks are painted in the app's Label mode and saved as versions: brush, eraser, fill, fill between slices,
 region growing, a 3D brush, threshold painting and label clean-up, with undo. Two versions of a case can be
-compared. General 2D images (L4) and boxes, points and polygons (L6) come next.
+compared. 2D images (radiographs, photos) open, verify and label in one large view, in pixels when they have no
+pixel spacing. Boxes, points and polygons (L6) come next.
 
 ## Where to read next
 

@@ -9,10 +9,12 @@ the edges: imported when it arrives, exported when labels leave.
 
     - single-frame image series (CT, MR, PET, …), including oblique orientations;
     - several series in one folder (the largest one is used);
-    - DICOM SEG export and import (labelmap), in the desktop, the CLI and projects.
+    - DICOM SEG export and import (labelmap), in the desktop, the CLI and projects;
+    - single DICOM images (X-ray and the like) as [2D images](images-2d.md).
 
-    Not yet supported: choosing between series in the app, RTSTRUCT import, pseudonymised exports and 2D
-    DICOM (X-ray, ultrasound). See the [labeling plan](../architecture/labeling-plan.md), milestones L4 and L5.
+    Not yet supported: choosing between series in the app, RTSTRUCT import, pseudonymised exports and multi-frame
+    images (ultrasound cine, enhanced multi-frame). See the [labeling plan](../architecture/labeling-plan.md),
+    milestone L5.
 
 The screenshots use synthetic DICOM series. You can make the same data:
 

@@ -1,7 +1,9 @@
 """Segmentation metrics, implemented exactly as specified in docs/reference/metrics.md.
 
 All functions take boolean arrays in SimpleITK array order (z, y, x) and spacing in
-(x, y, z) mm, i.e. `img.GetSpacing()`. Computation is float64.
+(x, y, z) mm, i.e. `img.GetSpacing()`. Computation is float64. A 2D image is a one-slice
+volume: its boundary is taken in the plane (MET-2D). Without a known pixel spacing the
+caller passes spacing 1 and the lengths are pixels.
 Bump METRIC_SPEC_VERSION when any definition changes.
 """
 
@@ -11,7 +13,7 @@ import numpy as np
 import SimpleITK as sitk
 from scipy import ndimage
 
-METRIC_SPEC_VERSION = "1"
+METRIC_SPEC_VERSION = "2"  # 2: one-slice volumes use in-plane boundaries
 
 LIMITATIONS = [
     "Surface distances are measured between boundary-voxel centres (face connectivity), "
@@ -22,6 +24,8 @@ LIMITATIONS = [
 
 _FACE = ndimage.generate_binary_structure(3, 1)
 _FULL = ndimage.generate_binary_structure(3, 3)
+_FACE_2D = _FACE.copy()
+_FACE_2D[0], _FACE_2D[2] = False, False   # in-plane neighbours only
 
 
 def voxel_volume_ml(spacing_xyz) -> float:
@@ -29,8 +33,11 @@ def voxel_volume_ml(spacing_xyz) -> float:
 
 
 def boundary(mask: np.ndarray) -> np.ndarray:
-    """MET-SURF: foreground voxels with a face-neighbour in background or outside the array."""
-    eroded = ndimage.binary_erosion(mask, structure=_FACE, border_value=0)
+    """MET-SURF: foreground voxels with a face-neighbour in background or outside the array.
+    MET-2D: in a one-slice volume only the in-plane neighbours count (otherwise every pixel
+    would touch the outside above and below)."""
+    flat = mask.ndim == 3 and mask.shape[0] == 1
+    eroded = ndimage.binary_erosion(mask, structure=_FACE_2D if flat else _FACE, border_value=0)
     return mask & ~eroded
 
 
@@ -125,13 +132,13 @@ def dice(a: sitk.Image, b: sitk.Image, label: int = 1) -> float:
     return compare(x, y, a.GetSpacing(), 1.0)["dice"]
 
 
-def label_diff(old: np.ndarray, new: np.ndarray, spacing_xyz) -> list[dict]:
+def label_diff(old: np.ndarray, new: np.ndarray, per_voxel: float) -> list[dict]:
     """What changed per label between two masks on the same grid (two versions of a case):
-    volume before and after, added and removed volume, and Dice between the two. Labels with
-    no voxels in either mask are left out."""
+    size before and after, added and removed size, and Dice between the two. `per_voxel` is
+    the size of one voxel in the unit wanted (mL for volumes: `voxel_volume_ml`; mm² or 1 for
+    pixels in 2D). Labels with no voxels in either mask are left out."""
     if old.shape != new.shape:
         raise ValueError(f"masks differ in shape: {old.shape} and {new.shape}")
-    vml = voxel_volume_ml(spacing_xyz)
     labels = sorted(({int(v) for v in np.unique(old)} | {int(v) for v in np.unique(new)}) - {0})
     out = []
     for lab in labels:
@@ -140,10 +147,10 @@ def label_diff(old: np.ndarray, new: np.ndarray, spacing_xyz) -> list[dict]:
         inter = int(np.logical_and(a, b).sum())
         out.append({
             "label": lab,
-            "old_ml": n_a * vml,
-            "new_ml": n_b * vml,
-            "added_ml": (n_b - inter) * vml,
-            "removed_ml": (n_a - inter) * vml,
+            "old": n_a * per_voxel,
+            "new": n_b * per_voxel,
+            "added": (n_b - inter) * per_voxel,
+            "removed": (n_a - inter) * per_voxel,
             "dice": 2.0 * inter / (n_a + n_b),
         })
     return out
