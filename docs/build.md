@@ -133,6 +133,25 @@ Requirements live in `tests/requirements.toml`. Tests name the requirements they
 `@pytest.mark.req("MET-2")`; an unknown id fails collection. `build/release/trace.py` runs the suite and
 writes the [trace matrix](reference/trace.md), and fails if a requirement has no passing test.
 
+## Guide screenshots and clips
+
+The usage guides are illustrated from the real app on synthetic data, never from real patient data:
+
+```sh
+uv run python build/docs/guide_screenshots.py [walkthrough|review|dicom|label|images|all]   # PNG
+uv run python build/docs/guide_clips.py [verify|paint|grow|review|images|all]               # animated WebP
+```
+
+- Both drive the desktop app through scripted workflows at 1440×900 in the dark theme. Screenshots go to
+  `docs/assets/guide/<flow>/`, clips to `docs/assets/guide/clips/`.
+- **Nothing is read from the screen.** Qt draws the widgets offscreen, each VTK view is read back from its own
+  render buffer, and open dialogs are drawn on top (`capture` in `guide_screenshots.py`). Other windows on the
+  desktop can therefore never appear in a capture, even if they cover the app while it runs.
+- Clips draw a pointer that glides to what is clicked, a ring for each click, and a caption for each key press.
+  They are animated WebP (Pillow, already a dependency): 10 frames per second, 1200 px wide, looping, about
+  0.3 to 2 MB each. Every clip has a screenshot next to it in the guide, so each step can still be read and
+  searched.
+
 ## Rules
 
 - Do not use onefile mode: the LGPL requires Qt to stay replaceable, and onefile starts more slowly.

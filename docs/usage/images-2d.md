@@ -81,7 +81,9 @@ Label mode works on 2D images with the same tools: brush, eraser, fill, grow, th
 clean-up. Tools that need slices are off: the 3D brush, growing in 3D and fill between slices.
 
 Here the imported lesion mask was off by a few pixels. It was cleared (right-click the label ▸ *Clear*) and drawn
-again with one click of **Grow** (`G`) in the lesion:
+again with one click of **Grow** (`G`) in the lesion, then saved:
+
+![Clip: Label mode, clear the lesion, Grow, one click, Ctrl+S](../assets/guide/clips/c05-images.webp)
 
 ![One click with Grow fills the lesion](../assets/guide/images/i05-grown.png)
 

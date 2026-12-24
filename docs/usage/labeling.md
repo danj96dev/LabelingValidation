@@ -142,6 +142,13 @@ with the size of your edits, not with the size of the volume.
 
 ## 5. Label faster
 
+The two clips show the fast way to label the demo case, with the keys as captions. First the sphere: outline and
+fill it on a few slices, then fill between them (**I**). Then the box: one click with Grow in 3D, and save:
+
+![Clip: Label mode, brush outline, fill, four more slices, then I fills the slices between](../assets/guide/clips/c02-paint.webp)
+
+![Clip: label 2, Grow (G) in 3D (D), one click in the box, Ctrl+S saves a version](../assets/guide/clips/c03-grow.webp)
+
 ### Fill between slices
 
 Outline and fill the structure on a few slices only: the first, the last, and wherever its shape changes.

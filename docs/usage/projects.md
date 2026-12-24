@@ -18,6 +18,11 @@ uv run mivt project init demo-labeling --data demo-batch --import-predictions
 uv run python -m mivt_desktop        # then File > Open folder > demo-labeling
 ```
 
+A reviewer's pass in short (14 s, loops). **Ctrl+J** goes to the next submitted case. *Needs fix* sends it back
+with a note, and *Accept* closes it:
+
+![Clip: Ctrl+J, Needs fix with a note, Ctrl+J, Accept](../assets/guide/clips/c04-review.webp)
+
 ## Review states
 
 Every case is in one of five states. The queue shows them as symbols that fill up as work advances, so they read

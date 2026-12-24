@@ -12,6 +12,11 @@ uv run python -m mivt_desktop
 All keys are listed under *Help ▸ Keyboard shortcuts* (**F1**). The [desktop reference](desktop.md) has the
 details.
 
+The session in short (14 s, loops): verify all, go to the next case, jump to the finding, switch the overlay. The
+captions at the bottom show the keys pressed.
+
+![Clip: Verify all, J to the failing case, N to its finding, then 2, 3 and 1 for the overlay modes](../assets/guide/clips/c01-verify.webp)
+
 ## 1. Open the batch
 
 The app starts empty. Click **Open folder…** (**Ctrl+O**) and choose the batch folder, which holds one subfolder

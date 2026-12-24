@@ -9,8 +9,8 @@ label:       docs/usage/labeling.md (docs/assets/guide/label/*.png), synthetic D
 images:      docs/usage/images-2d.md (docs/assets/guide/images/*.png), synthetic 2D images
 
 Drives the real desktop app through a review session on a fresh synthetic dataset (dark theme,
-1440x900, local processing) and writes docs/assets/guide/*.png. The window must be visible on
-screen while it runs: the native VTK views are captured from the screen.
+1440x900, local processing) and writes docs/assets/guide/*.png. Captures never read the screen
+(see `capture`), so other windows cannot appear in them.
 
 The report screenshot (13-report.png) is taken from the printed HTML path with a headless browser,
 cropped above the Inputs table, which shows local file paths:
@@ -25,7 +25,8 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QRect, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from mivt_core.phantoms import demo_2d, demo_dataset
@@ -36,6 +37,42 @@ from mivt_desktop.remote_ui import Location, LocationDialog, ask_transfer
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "docs" / "assets" / "guide"
 AXIAL, CORONAL = 2, 1
+
+
+def capture(win, app=None) -> QPixmap:
+    """The window as it looks, without reading the screen: Qt draws its widgets offscreen,
+    each VTK view is read back from its own render buffer, and an open dialog is drawn on top.
+    Other windows (a browser, mail, ...) can never end up in a capture, even when they cover
+    the app."""
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    from vtkmodules.vtkRenderingCore import vtkWindowToImageFilter
+
+    pm = win.grab()
+    dpr = pm.devicePixelRatio()
+    painter = QPainter(pm)
+    views = [*win.slice_views.values(), win.surface]
+    for v in views:
+        if not v.isVisible():
+            continue
+        rw = v.GetRenderWindow()
+        rw.Render()
+        f = vtkWindowToImageFilter()
+        f.SetInput(rw)
+        f.SetInputBufferTypeToRGB()
+        f.ReadFrontBufferOff()
+        f.Update()
+        out = f.GetOutput()
+        w, h, _ = out.GetDimensions()
+        arr = vtk_to_numpy(out.GetPointData().GetScalars()).reshape(h, w, 3)[::-1].copy()
+        img = QImage(arr.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+        img.setDevicePixelRatio(dpr)
+        painter.drawImage(v.mapTo(win, QPoint(0, 0)), img)
+    dialog = app.activeModalWidget() if app is not None else None
+    if dialog is not None and dialog is not win:
+        top_left = dialog.mapToGlobal(QPoint(0, 0)) - win.mapToGlobal(QPoint(0, 0))
+        painter.drawPixmap(top_left, dialog.grab())
+    painter.end()
+    return pm
 
 
 class Session:
@@ -56,7 +93,7 @@ class Session:
         QApplication.processEvents()
         w._render_all()
         QApplication.processEvents()
-        pm = w.screen().grabWindow(w.winId())
+        pm = capture(w, self.app)
         if widget is not None:
             top_left = widget.mapTo(w, widget.rect().topLeft())
             r = QRect(top_left, widget.size()).adjusted(-pad, -pad, pad, pad)
@@ -89,7 +126,7 @@ class Session:
         v.render()
 
     def modal(self, name: str) -> None:
-        d = self.app.activeModalWidget()
+        d = self.app.activeModalWidget()  # a dialog's own grab: drawn offscreen
         d.grab().save(str(OUT / f"{name}.png"))
         print(f"  {name}.png")
         d.reject()
@@ -128,12 +165,15 @@ class Session:
             QTimer.singleShot(400, self.tick)  # let views settle after loading
             return
         try:
-            next(self.steps)
+            delay = next(self.steps)  # a step may yield how long to wait after it (ms)
         except StopIteration:
-            self.win.close()
-            self.app.exit(0)
+            self.finish()
             return
-        QTimer.singleShot(150, self.tick)
+        QTimer.singleShot(int(delay) if isinstance(delay, (int, float)) else 150, self.tick)
+
+    def finish(self):
+        self.win.close()
+        self.app.exit(0)
 
     # --- the session -----------------------------------------------------------------------
     def script(self):
