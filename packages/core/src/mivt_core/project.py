@@ -299,6 +299,35 @@ class Project:
             out[c.state] += 1
         return out
 
+    # ---------------------------------------------------------------- label schema
+    def add_label(self, name: str, value: int | None = None, group: str | None = None,
+                  color: str | None = None) -> int:
+        """Add a label to the schema (next free value unless given) and rewrite the project
+        file. Existing labels are never renumbered."""
+        name = name.strip()
+        if not name:
+            raise ProjectError("a label needs a name")
+        if any(lab.name.lower() == name.lower() for lab in self.config.labels.values()):
+            raise ProjectError(f"a label named {name!r} exists")
+        if value is None:
+            value = max(self.config.labels, default=0) + 1
+        if not 1 <= value <= 199:
+            raise ProjectError("label values run from 1 to 199")
+        if value in self.config.labels:
+            raise ProjectError(f"label value {value} is taken")
+        labels = {**self.config.labels, value: LabelDef(name=name, group=group, color=color)}
+        cfg = self.config.model_copy(update={"labels": labels})
+        path = self.folder / PROJECT_FILE
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_text(dump_config(cfg), encoding="utf-8", newline="\n")
+        os.replace(tmp, path)
+        self.config = cfg
+        return value
+
+    def recovery_path(self, case_id: str) -> Path:
+        """Unsaved edits of a case, written by the desktop while you work (see labelops)."""
+        return self.case_dir(case_id) / "recovery.npz"
+
     # ---------------------------------------------------------------- versions
     def save_version(self, case_id: str, mask: str | Path, author: str, tool: str,
                      note: str = "") -> Version:

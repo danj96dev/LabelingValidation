@@ -30,7 +30,7 @@ discover = _ds.discover
 
 
 def image_source(ref: CaseRef) -> str:
-    """"DICOM CT · arterial · 101 images", "NIfTI", or "" when there is no image. Never shows
+    """"DICOM CT Â· arterial Â· 101 images", "NIfTI", or "" when there is no image. Never shows
     patient identifiers."""
     if ref.image is None:
         return ""
@@ -40,7 +40,7 @@ def image_source(ref: CaseRef) -> str:
         series = list_series(ref.image)
         if not series:
             return "DICOM (no image series)"
-        more = f" · {len(series) - 1} more series not shown" if len(series) > 1 else ""
+        more = f" Â· {len(series) - 1} more series not shown" if len(series) > 1 else ""
         return f"DICOM {series[0].summary}{more}"
     return "NIfTI" if ref.image.name.lower().endswith((".nii", ".nii.gz")) else ref.image.suffix
 
@@ -62,6 +62,10 @@ class CaseData:
     labels: list[int]
     intensity_range: tuple[float, float]
     source: str = ""             # where the image came from, for the status bar
+    # How to put an edited mask back on the grid it came from (see `mask_image`).
+    display_direction: tuple = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    source_orientation: str = "LPS"
+    source_grid: tuple | None = None   # (size, spacing, origin, direction) of the source
     overlays: dict[str, np.ndarray] = field(default_factory=dict)  # mode -> uint8 code volume
     # Overview ruler data per axis (0=x sagittal, 1=y coronal, 2=z axial): per-slice counts.
     missed: dict[int, np.ndarray] = field(default_factory=dict)
@@ -146,9 +150,41 @@ def load_case(ref: CaseRef) -> CaseData:
     data = CaseData(ref=ref, image=image, prediction=pred, reference=ref_arr,
                     spacing=tuple(pred_img.GetSpacing()), origin=tuple(pred_img.GetOrigin()),
                     oblique=oblique, labels=labels, intensity_range=(float(lo), float(hi)),
-                    source=source)
+                    source=source, display_direction=tuple(pred_img.GetDirection()),
+                    source_orientation=sitk.DICOMOrientImageFilter
+                    .GetOrientationFromDirectionCosines(raw.GetDirection()),
+                    source_grid=(raw.GetSize(), raw.GetSpacing(), raw.GetOrigin(),
+                                 raw.GetDirection()))
     _build_overlays(data)
     return data
+
+
+def mask_image(d: CaseData, labels: np.ndarray | None = None) -> sitk.Image:
+    """The (edited) label array as an image on the case's source grid: the display
+    reorientation undone, then the source geometry copied exactly, so the mask passes the
+    project's grid check and verification sees it as stored."""
+    arr = d.prediction if labels is None else labels
+    dtype = np.uint8 if int(arr.max(initial=0)) < 256 else np.uint16
+    img = sitk.GetImageFromArray(arr.astype(dtype, copy=False))
+    img.SetSpacing(d.spacing)
+    img.SetOrigin(d.origin)
+    img.SetDirection(d.display_direction)
+    out = sitk.DICOMOrient(img, d.source_orientation)
+    if d.source_grid is not None:
+        size, spacing, origin, direction = d.source_grid
+        if tuple(out.GetSize()) != tuple(size):
+            raise ValueError(f"mask size {out.GetSize()} does not match the source {size}")
+        out.SetSpacing(spacing)
+        out.SetOrigin(origin)
+        out.SetDirection(direction)
+    return out
+
+
+def refresh_overlays(d: CaseData) -> None:
+    """Rebuild the derived overlays and ruler counts after the mask changed."""
+    d.labels = sorted(set(d.labels) | ({int(v) for v in np.unique(d.prediction)} - {0}))
+    d.overlays.clear()
+    _build_overlays(d)
 
 
 def _build_overlays(d: CaseData) -> None:

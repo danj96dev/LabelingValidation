@@ -43,7 +43,7 @@ ct-batch/
 - **Several series in one folder:** the one with the most images is used. `mivt dicom info FOLDER` lists them
   all.
 - **Image-only cases:** a folder of plain series (no masks yet) opens too. Each series folder becomes a case to
-  view or to label in a project. Zipped series must be extracted first.
+  view or to label in a project: see [Label a dataset](labeling.md). Zipped series must be extracted first.
 - A single series folder can be opened directly with *File ▸ Open folder…*.
 
 ## In the desktop

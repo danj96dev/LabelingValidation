@@ -192,6 +192,17 @@ QRadioButton {{ color: {t.text}; spacing: 8px; }}
 QRadioButton::indicator {{ width: 12px; height: 12px; border: 1px solid {t.muted}; border-radius: 7px; background: transparent; }}
 QRadioButton::indicator:checked {{ border-color: {t.blue}; background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 {t.blue}, stop:0.5 {t.blue}, stop:0.6 transparent); }}
 QRadioButton::indicator:hover {{ border-color: {t.text}; }}
+QWidget#Rail {{ background: {t.panel}; border-right: 1px solid {t.seam}; }}
+QToolButton#Tool {{ border: 1px solid transparent; border-radius: 4px; padding: 0; min-height: 0; }}
+QToolButton#Tool:hover {{ background: {t.elevated}; }}
+QToolButton#Tool:checked {{ background: {t.elevated}; border-color: {t.seam}; }}
+QToolButton#Tool:disabled {{ border-color: transparent; }}
+QWidget#RailRule {{ background: {t.seam}; }}
+QLabel#EditState {{ color: {t.muted}; }}
+QLabel#EditState[dirty="true"] {{ color: {t.amber}; }}
+QSlider::groove:horizontal {{ height: 2px; background: {t.seam}; }}
+QSlider::sub-page:horizontal {{ background: {t.blue}; }}
+QSlider::handle:horizontal {{ width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; background: {t.text}; }}
 QMenuBar {{ background: transparent; color: {t.muted}; spacing: 0; }}
 QMenuBar::item {{ padding: 4px 8px; border-radius: 3px; }}
 QMenuBar::item:selected, QMenuBar::item:pressed {{ background: {t.elevated}; color: {t.text}; }}
@@ -222,6 +233,25 @@ _ICONS = {
     "verify": '<path d="M4.5 3v10l8-5z"/>',
     "stop": '<rect x="4" y="4" width="8" height="8" rx="1"/>',
     "folder": '<path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/>',
+    # Label mode tool rail
+    "pointer": '<path d="M4 2.5v10l2.8-2.6 1.9 4 1.6-.8-1.9-3.9H12z"/>',
+    "brush": '<path d="M13.5 2.5 7 9"/><path d="M7 9c-2 0-3 1.2-3 2.6 0 .9-.6 1.6-1.5 1.9 '
+             '2.6.8 5.6.2 5.9-2.2z"/>',
+    "eraser": '<path d="m9.5 3 4 4-6 6.5H4.3L2.5 11.7z"/><path d="m6 6.5 4 4"/>'
+              '<path d="M8 13.5h5.5"/>',
+    "fill": '<path d="m7 2.5 5.5 5.5-4.8 4.8a1.4 1.4 0 0 1-2 0L2.5 9.6a1.4 1.4 0 0 1 0-2z"/>'
+            '<path d="M2.5 8h9.8"/><path d="M13.5 10.5s1.2 1.6 1.2 2.4a1.2 1.2 0 0 1-2.4 0'
+            'c0-.8 1.2-2.4 1.2-2.4z"/>',
+    "undo": '<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8H7"/>',
+    "redo": '<path d="m10.5 3.5 3 3-3 3"/><path d="M13.5 6.5h-7a4 4 0 0 0 0 8H9"/>',
+    "save": '<path d="M3 2.5h8l2.5 2.5v8.5H3z"/><path d="M5.5 2.5v3.5h5v-3.5"/>'
+            '<path d="M5.5 13.5v-4h5v4"/>',
+    "eye": '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/>'
+           '<circle cx="8" cy="8" r="2"/>',
+    "eye-off": '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/>'
+               '<path d="m2.5 13.5 11-11"/>',
+    "lock": '<rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>',
+    "unlock": '<rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5-.5"/>',
 }
 
 

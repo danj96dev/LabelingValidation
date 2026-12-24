@@ -166,19 +166,22 @@ def write_dicom_series(img: sitk.Image, folder, *, patient_id: str = "MIVT-DEMO"
     return paths
 
 
-def demo_dataset(out_dir, n_cases: int = 8, seed: int = 0, dicom: bool = False) -> list:
+def demo_dataset(out_dir, n_cases: int = 8, seed: int = 0, dicom: bool = False,
+                 images_only: bool = False) -> list:
     """Write a folder-per-case synthetic dataset plus a shared profile.toml. Returns case dirs.
 
     Cases vary sphere size and position, and the prediction carries a random mix of
     known defects: a sphere shift, a detached box fragment, a missing box, or none. With
     `dicom=True` each case's image is a synthetic CT series in `image/` instead of a NIfTI.
+    With `images_only=True` there are no masks and no profile: a batch to label from scratch.
     """
     from pathlib import Path
 
     rng = np.random.default_rng(seed)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "profile.toml").write_text(DEMO_PROFILE)
+    if not images_only:
+        (out / "profile.toml").write_text(DEMO_PROFILE)
     size, spacing = (120, 120, 60), (0.8, 0.8, 1.5)
     dirs = []
     for i in range(n_cases):
@@ -206,8 +209,9 @@ def demo_dataset(out_dir, n_cases: int = 8, seed: int = 0, dicom: bool = False) 
             write_dicom_series(image, case / "image", patient_id=f"MIVT-DEMO-{i + 1:03d}")
         else:
             sitk.WriteImage(image, str(case / "image.nii.gz"))
-        sitk.WriteImage(ref, str(case / "reference.nii.gz"))
-        sitk.WriteImage(labels(True), str(case / "prediction.nii.gz"))
+        if not images_only:
+            sitk.WriteImage(ref, str(case / "reference.nii.gz"))
+            sitk.WriteImage(labels(True), str(case / "prediction.nii.gz"))
         dirs.append(case)
     return dirs
 

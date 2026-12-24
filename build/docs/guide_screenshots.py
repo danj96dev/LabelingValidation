@@ -1,10 +1,11 @@
 """Regenerate the screenshots of the usage guides.
 
-Usage:  uv run python build/docs/guide_screenshots.py [walkthrough|review|all]
+Usage:  uv run python build/docs/guide_screenshots.py [walkthrough|review|dicom|label|all]
 
 walkthrough: docs/usage/walkthrough.md (docs/assets/guide/*.png)
 review:      docs/usage/projects.md (docs/assets/guide/projects/*.png)
 dicom:       docs/usage/dicom.md (docs/assets/guide/dicom/*.png), synthetic DICOM only
+label:       docs/usage/labeling.md (docs/assets/guide/label/*.png), synthetic DICOM only
 
 Drives the real desktop app through a review session on a fresh synthetic dataset (dark theme,
 1440x900, local processing) and writes docs/assets/guide/*.png. The window must be visible on
@@ -308,6 +309,128 @@ class DicomSession(Session):
         yield
 
 
+class LabelSession(Session):
+    """Label a DICOM batch from scratch: add labels, outline and fill a structure, save,
+    submit."""
+
+    def __init__(self, app, win, data, guide: np.ndarray):
+        super().__init__(app, win, data)
+        self.guide = guide  # where the synthetic sphere is (display space z, y, x)
+
+    def type_into_dialog(self, name: str | None, text: str) -> None:
+        d = self.app.activeModalWidget()
+        d.setTextValue(text)
+        QApplication.processEvents()
+        if name:
+            d.grab().save(str(OUT / f"{name}.png"))
+            print(f"  {name}.png")
+        d.accept()
+
+    def outline_and_fill(self, z: int) -> None:
+        """Brush a ring around the sphere's cross-section in slice z, then fill it."""
+        w = self.win
+        d = w.current.data
+        ys, xs = np.nonzero(self.guide[z] == 1)
+        if not len(xs):
+            return
+        cy, cx = ys.mean(), xs.mean()
+        r = np.sqrt(len(xs) / np.pi)
+        pts = [d.to_mm((cx + r * np.cos(a), cy + r * np.sin(a), z))
+               for a in np.linspace(0, 2 * np.pi, 48)]
+        w._stroke_start(AXIAL, pts[0])
+        for p in pts[1:]:
+            w._stroke_move(AXIAL, p)
+        w._stroke_end(AXIAL)
+        w._fill(AXIAL, d.to_mm((cx, cy, z)))
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("case_001"))
+        yield
+        self.shot("l01-unlabeled")
+        yield
+        w.set_ui_mode("label")
+        yield
+        self.shot("l02-label-mode")
+        self.shot("l02b-no-labels", w.label_panel, height=150)
+        yield
+        QTimer.singleShot(400, lambda: self.type_into_dialog("l03-add-label", "sphere"))
+        w.add_label()
+        yield
+        QTimer.singleShot(400, lambda: self.type_into_dialog(None, "box"))
+        w.add_label()
+        yield
+        w._digit(1)
+        zs = [z for z in range(self.guide.shape[0]) if (self.guide[z] == 1).any()]
+        mid = zs[len(zs) // 2]
+        d = w.current.data
+        ys, xs = np.nonzero(self.guide[mid] == 1)
+        centre = d.to_mm((xs.mean(), ys.mean(), mid))
+        w.set_position(centre)
+        w.label_panel.size_slider.setValue(3)
+        yield
+        # the outline only, first: a brush stroke around the structure
+        r = np.sqrt(len(xs) / np.pi)
+        pts = [d.to_mm((xs.mean() + r * np.cos(a), ys.mean() + r * np.sin(a), mid))
+               for a in np.linspace(0, 2 * np.pi, 48)]
+        w._stroke_start(AXIAL, pts[0])
+        for p in pts[1:]:
+            w._stroke_move(AXIAL, p)
+        w._stroke_end(AXIAL)
+        self.zoom(AXIAL, 40)
+        w.slice_views[AXIAL]._move_ring(pts[10])
+        yield
+        self.shot("l04-outline", self.cell(AXIAL))
+        self.shot("l04b-rail", w.rail, height=260)
+        self.shot("l04c-brush-options", w.label_panel)
+        yield
+        w.set_tool("fill")
+        w._fill(AXIAL, centre)
+        yield
+        self.shot("l05-filled", self.cell(AXIAL))
+        yield
+        w.set_tool("brush")
+        for z in zs:
+            if z != mid:
+                self.outline_and_fill(z)
+        w.reset_views()
+        w.set_position(centre)
+        self.until(lambda: 1 in w.current.surfaces)
+        yield
+        self.shot("l06-painted")
+        sb = w.statusBar()
+        self.shot("l07-unsaved", sb, height=sb.height())
+        yield
+        w.save_edits()
+        yield
+        self.shot("l08-saved", w.review)
+        yield
+        QTimer.singleShot(400, lambda: self.note(None, "Sphere outlined on every slice."))
+        w.review_action("submit")
+        yield
+        self.shot("l09-submitted", w.queue, height=200)
+        yield
+
+
+def seed_label_project(root: Path) -> tuple[Path, np.ndarray]:
+    """An images-only DICOM batch in a project with no labels yet, plus a guide mask that
+    says where the synthetic sphere of case_001 is (to paint it like an annotator would)."""
+    import SimpleITK as sitk
+
+    from mivt_core.project import Project
+
+    data = root / "ct-new"
+    demo_dataset(data, n_cases=4, dicom=True, images_only=True)
+    ref_dir = root / "answer"  # same seed: the same cases, with their masks
+    demo_dataset(ref_dir, n_cases=1)
+    guide = sitk.GetArrayFromImage(
+        sitk.DICOMOrient(sitk.ReadImage(str(ref_dir / "case_001" / "reference.nii.gz")), "LPS"))
+    proj = Project.create(root / "ct-labels", data)
+    return proj.folder, guide
+
+
 def seed_dicom_project(root: Path) -> Path:
     from mivt_core.project import Project
 
@@ -352,6 +475,11 @@ def run(kind: str) -> int:
         OUT = ROOT / "docs" / "assets" / "guide" / "projects"
         OUT.mkdir(parents=True, exist_ok=True)
         s = ReviewSession(app, win, seed_project(root))
+    elif kind == "label":
+        OUT = ROOT / "docs" / "assets" / "guide" / "label"
+        OUT.mkdir(parents=True, exist_ok=True)
+        folder, guide = seed_label_project(root)
+        s = LabelSession(app, win, folder, guide)
     elif kind == "dicom":
         OUT = ROOT / "docs" / "assets" / "guide" / "dicom"
         OUT.mkdir(parents=True, exist_ok=True)
@@ -371,7 +499,7 @@ def run(kind: str) -> int:
 
 def main() -> int:
     kind = sys.argv[1] if len(sys.argv) > 1 else "all"
-    kinds = ["walkthrough", "review", "dicom"] if kind == "all" else [kind]
+    kinds = ["walkthrough", "review", "dicom", "label"] if kind == "all" else [kind]
     return max(run(k) for k in kinds)
 
 

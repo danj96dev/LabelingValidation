@@ -12,6 +12,7 @@ my-project/
       history.jsonl          one line per version
       v0001.seg.nii.gz       the mask of each version
       v0002.seg.nii.gz
+      recovery.npz           unsaved edits from Label mode, only while there are some
   reviews.jsonl              decisions and comments for all cases
 ```
 
@@ -32,8 +33,8 @@ self_review = true                    # may the submitter accept their own case
 
 [labels.1]
 name = "liver"
-group = "Abdomen"                     # optional, for the label picker (L2)
-color = "#D96FA6"                     # optional, overrides the default palette (L2)
+group = "Abdomen"                     # optional: groups the label list in Label mode
+color = "#D96FA6"                     # optional: reserved, not used yet (see below)
 
 [labels.2]
 name = "lesion"
@@ -49,10 +50,11 @@ required = false
 | `review.self_review` | `true` | `false` refuses accept and needs-fix from the person who submitted |
 | `labels.<value>.name` | | label name. It wins over the profile's name for the same value |
 | `labels.<value>.group` | none | group in the label list |
-| `labels.<value>.color` | palette | `#RRGGBB` |
+| `labels.<value>.color` | palette | `#RRGGBB`. Stored but not used yet: the app draws every label in its colour-blind-safe palette |
 | `labels.<value>.required` | `true` | whether every case must contain the label |
 
-`mivt project init` fills `labels` from the profile.
+`mivt project init` fills `labels` from the profile. *Label ▸ Add label…* in the app appends a label with the next
+free value (values already painted in a case are skipped) and rewrites the file. Label values run from 1 to 199.
 
 ## history.jsonl
 
@@ -69,7 +71,7 @@ One JSON object per line, appended when a version is saved:
 | `parent` | the version this one replaces, or `null` |
 | `author` | who saved it |
 | `time` | UTC, ISO 8601 |
-| `tool` | what made it: `import:prediction`, `external`, or a tool name |
+| `tool` | what made it: `import:prediction`, `external`, `dicom-seg`, `mivt-edit` (painted in Label mode), `mivt-edit:recovered` (painted, restored after a crash), or a tool name |
 | `sha256` | hash of the mask file. A changed file no longer matches |
 | `file` | the mask, next to the log |
 | `note` | free text |
@@ -77,6 +79,20 @@ One JSON object per line, appended when a version is saved:
 Version files are never overwritten. A DICOM SEG added as a version is converted to NIfTI on the case's series
 first (`tool` is then `dicom-seg`). The mask must be on the case's grid: the same size, spacing, origin and
 direction as the case's image (or its prediction, if it has no image).
+
+## recovery.npz
+
+While a case has unsaved edits in Label mode, the app writes them here a few seconds after each change. It is a
+NumPy `.npz` file with two entries:
+
+- `meta`: JSON with `base` (the version the edits start from, or `prediction` or `empty`), `shape` of the
+  display volume, the edited box (`lo`, `hi`) and `time`;
+- `block`: the label values inside that box.
+
+Applying the block to the base rebuilds the edited mask exactly. Saving or discarding the edits deletes the file.
+If the base is no longer the latest version, the app does not apply the edits. It renames the file to
+`recovery-<base>.npz` and leaves it for you. The box and the block are in the app's display orientation (the
+image turned to LPS), not in the orientation of the source file.
 
 ## reviews.jsonl
 

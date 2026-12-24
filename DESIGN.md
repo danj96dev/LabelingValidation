@@ -248,8 +248,17 @@ Under the inspector, separated by a rule. **REVIEW**: the state word in its colo
 ### Note dialog
 Panel-coloured dialog: a one-line prompt naming the case, a 96px plain-text field, and "Attach the crosshair position (x, y, z mm)" checked by default. The confirm button carries the action's name and is primary. It stays disabled until there is text whenever a note is required (needs fix, reopen, comment).
 
-### Label mode (direction, built in L2–L3)
-Chosen 2026-12-23: **tool rail and inspector** (brief: `.impeccable/surfaces/label-mode.md`, sketch next to it). A 40px tool rail between the queue and the views, icons in groups (paint, assisted, objects) with their key letter; the inspector stacks LABELS (search, number keys, swatch, eye, lock), tool options, REVIEW and HISTORY. A Label | Review segmented control in the top bar; Review mode hides the rail and the tool options and nothing else moves. Signature: the active label's colour as a 3px bar on its LABELS row and on the brush ring in the views.
+### Label mode (built in L2; assisted and object tools join in L3 and L6)
+Chosen 2026-12-23: **tool rail and inspector** (brief: `.impeccable/surfaces/label-mode.md`, sketch next to it). A Label | Review segmented control sits in the top bar, left of the overlay control, which Label mode hides (it always shows labels). Review mode hides the rail and swaps the label panel back for the verification inspector; the queue, the views, REVIEW and HISTORY stay put.
+
+### Tool rail
+40px column between the queue and the views, panel background, 1px seam on its right. 32px square buttons (`QToolButton#Tool`): transparent until hover (elevated), the checked tool elevated with a seam border. 16px stroke icons from `theme._ICONS` (pointer, brush, eraser, fill), each with its key letter in 6.5pt semibold muted text in the bottom-right corner. A 24px seam rule, then undo and redo (disabled when empty), then save at the bottom: muted when clean, amber when there are unsaved edits. Only tools that exist get a button.
+
+### Label panel
+Replaces the verification inspector in Label mode. **LABELS** header with an *Add label…* link right-aligned (projects). A search field appears above the list when there are more than nine labels. Table columns: Key (mono, muted, 1–9), Label (14px swatch, name, `· group` if any), mL (mono, right-aligned, muted dash when empty), eye, lock (14px icons, muted when in the default state). The active label's row carries a 3px bar in the label's colour on its left edge; the brush ring in the views uses the same colour (text colour for the eraser). Empty state: "No labels yet. Add the first label to start painting.", top-aligned. Below a rule, the tool's options under the tool's name as header: Size slider (2px seam groove, blue fill, 10px text-coloured handle) with `9 px · 7.2 mm` in mono, *Paint over other labels* (eraser: *Erase other labels too*), and a one-line muted hint with the keys.
+
+### Edit state
+A status bar label: muted "No edits" / "Saved · v0003", amber "Unsaved · 12 edits · autosaved 14:02 · Ctrl+S saves" (`QLabel#EditState[dirty="true"]`). The rail's save button turns amber at the same moment.
 
 ### Tables
 Panel background, no outer border, 1px seam under each row, 26px rows, 0 4px cell padding. Headers: panel background, muted 600 text, 1px seam underline. Selected row: elevated fill, text colour unchanged.

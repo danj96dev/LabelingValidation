@@ -8,6 +8,7 @@ nav = [
   { "Getting started" = "getting-started.md" },
   { "Usage" = [
       "usage/walkthrough.md",
+      "usage/labeling.md",
       "usage/projects.md",
       "usage/dicom.md",
       "usage/verify.md",

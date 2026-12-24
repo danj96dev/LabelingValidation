@@ -76,10 +76,13 @@ Press **F1** in the app for this list.
 | O, [ ] | overlay on/off, opacity |
 | C, R, W | crosshair, reset views, reset window/level |
 | T | light / dark theme |
+| L | Label mode (projects only): paint and correct masks, see [Label a dataset](labeling.md#keys-in-label-mode) |
+
+In Label mode the number keys pick labels and **[ ]** change the brush size.
 
 | Mouse | Action |
 |---|---|
-| Left click / drag | move the crosshair |
+| Left click / drag | move the crosshair (in Label mode: paint with the current tool; Shift+drag moves the crosshair) |
 | Right drag | window / level |
 | Wheel | slice |
 | Ctrl+wheel | zoom |

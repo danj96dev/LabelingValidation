@@ -237,3 +237,39 @@ text = "The app's description of a DICOM image never contains patient identifier
 [DCM-8]
 area = "DICOM"
 text = "The CLI lists series, exports and imports DICOM SEG, and exits 2 on a refused request."
+
+[EDT-1]
+area = "Editing"
+text = "Painting writes the active label only into background or its own voxels; with paint over it replaces other labels except locked ones. Erasing clears only the active label unless paint over is on. A locked active label is never changed."
+
+[EDT-2]
+area = "Editing"
+text = "The brush is round in millimetres on anisotropic pixels, works in any of the three planes, and a fast mouse move leaves a continuous stroke."
+
+[EDT-3]
+area = "Editing"
+text = "Fill changes only the 4-connected region around the clicked voxel in its slice; it does not leak through an 8-connected outline."
+
+[EDT-4]
+area = "Editing"
+text = "Undo and redo restore the mask exactly; undo memory is proportional to the edit; one brush move on a 512 x 512 x 400 volume takes under 10 ms."
+
+[EDT-5]
+area = "Editing"
+text = "An edited mask is saved on exactly the source grid (size, spacing, origin, direction), with every voxel at the same physical position, for LPS, RAS and oblique images."
+
+[EDT-6]
+area = "Editing"
+text = "Labels can be added to a project's schema without renumbering existing labels; duplicate names and values outside 1..199 are refused."
+
+[EDT-7]
+area = "Editing"
+text = "In Label mode the desktop paints, undoes and saves the mask as a new version; the case becomes in progress and an earlier verification is run again on the new version."
+
+[EDT-8]
+area = "Editing"
+text = "Unsaved edits are written to a recovery file while you work; after a crash the next session offers to restore them, and saving or discarding removes the file."
+
+[EDT-9]
+area = "Editing"
+text = "Moving to another case or closing the window with unsaved edits asks to save, discard or stay."

@@ -3,7 +3,7 @@ version: 1
 slug: "label-mode"
 primary_target: "packages/desktop/src/mivt_desktop/main_window.py"
 related_targets: ["packages/desktop/src/mivt_desktop/panels.py", "packages/desktop/src/mivt_desktop/theme.py", "packages/desktop/src/mivt_desktop"]
-status: "confirmed 2026-12-23; L1 review parts built, Label mode itself in L2"
+status: "confirmed 2026-12-23; L1 review parts and L2 Label mode built"
 ---
 
 # Surface: Label mode (labeling and review inside the main window)
@@ -72,3 +72,7 @@ the other options were "Work strip" and "Label column"). FORM: dealt structure, 
 - Deviation: submitted is a filled blue disc, not ◆ (a solid diamond already means fail in the verdict column).
 - Built in L1 (review only, no Label mode yet): queue review column and counts, REVIEW and HISTORY sections
   under the existing inspector, note dialog. Recorded in DESIGN.md.
+- Built in L2: Label | Review switch, tool rail (pointer A, brush B, eraser E, fill F, undo, redo, save), label
+  panel (keys, active bar, eye, lock, search, add label) and brush options, brush ring in the label colour, edit
+  state in the status bar. Deviations: only built tools on the rail; no group folding yet; the pointer tool uses
+  A (not in the brief) and Shift+drag moves the crosshair with any tool. Recorded in DESIGN.md.

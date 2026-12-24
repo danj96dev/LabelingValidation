@@ -30,10 +30,12 @@ and [ADR 0003](decisions/0003-labeling-and-general-images.md).
 |---|---|---|
 | L0 | Plan and design direction | done: [plan](architecture/labeling-plan.md#design) |
 | L1 | Projects, versions, review states | done: [projects and review](usage/projects.md), [format](reference/project-format.md) |
-| L2 | Mask editing (3D) | next |
+| L2 | Mask editing (3D) | done: [Label a dataset](usage/labeling.md) |
+| L3 | Productive mask tools (interpolation, region growing, 3D brush) | next |
 | L5 | DICOM | in part: [DICOM series and DICOM SEG](usage/dicom.md); series picker, RTSTRUCT and pseudonymised export to come |
 
-The app cannot edit masks yet (L2). Until then, versions come from predictions or from masks made in another tool.
+Masks are painted in the app's Label mode (brush, eraser, fill, undo) and saved as versions. Faster tools such as
+interpolation between slices come with L3.
 
 ## Where to read next
 

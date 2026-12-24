@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -31,20 +31,38 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mivt_core import labelops as L
 from mivt_core.buildinfo import version_string
 from mivt_core.profile import Profile, load_profile
 from mivt_core.project import Project, ProjectError, default_author
 from mivt_desktop import data as D
-from mivt_desktop import theme
+from mivt_desktop import editing, theme
 from mivt_desktop.jobs import Job, VerifyService
+from mivt_desktop.label_ui import LabelPanel, LabelRow, ToolRail
 from mivt_desktop.panels import CaseQueue, Inspector
 from mivt_desktop.remote_ui import Location, LocationDialog, ask_transfer
 from mivt_desktop.review_ui import NoteDialog, ReviewPanel
 from mivt_desktop.ruler import OverviewRuler
-from mivt_desktop.viewers import SliceView, SurfaceView, build_surfaces, overlay_lut, to_vtk
+from mivt_desktop.viewers import (
+    SliceView,
+    SurfaceView,
+    build_label_surface,
+    build_surfaces,
+    overlay_lut,
+    to_vtk,
+)
 
 MODES = ("agreement", "outlines", "labels")
 CACHE_SIZE = 4
+AUTOSAVE_MS = 4000      # recovery file this long after the last edit
+SURFACE_MS = 700        # 3D surfaces rebuild this long after the last edit
+
+
+def overlay_images(d: D.CaseData) -> dict:
+    """VTK images per overlay mode. The labels image shares the array's memory, so edits
+    show without copying the volume."""
+    return {m: to_vtk(v, d.spacing, d.origin, share=(m == "labels"))
+            for m, v in d.overlays.items()}
 
 
 @dataclass
@@ -72,7 +90,7 @@ class _LoadTask(QRunnable):
             loaded = Loaded(
                 data=d,
                 image_vtk=to_vtk(d.image, d.spacing, d.origin),
-                overlay_vtk={m: to_vtk(v, d.spacing, d.origin) for m, v in d.overlays.items()},
+                overlay_vtk=overlay_images(d),
                 surfaces=build_surfaces(d),
             )
         except Exception as exc:  # noqa: BLE001 - shown in the UI
@@ -84,6 +102,23 @@ class _LoadTask(QRunnable):
         try:
             signal.emit(self.ref.id, payload)
         except RuntimeError:  # the window closed while this case was preloading
+            pass
+
+
+class _SurfaceTask(QRunnable):
+    """Rebuild the 3D surfaces of edited labels off the UI thread."""
+
+    def __init__(self, case_id: str, d: D.CaseData, labels: set[int]):
+        super().__init__()
+        self.case_id, self.d, self.labels = case_id, d, labels
+        self.signals = _LoadSignals()
+
+    def run(self):
+        try:
+            polys = {lab: build_label_surface(self.d.prediction, lab, self.d.spacing,
+                                              self.d.origin) for lab in self.labels}
+            self.signals.done.emit(self.case_id, polys)
+        except RuntimeError:
             pass
 
 
@@ -124,6 +159,26 @@ class MainWindow(QMainWindow):
         self.jobs.cancelled.connect(self._jobs_cancelled)
         self.jobs.idle.connect(self._jobs_idle)
         self._job_t0: dict[str, float] = {}
+        # Label mode
+        self.ui_mode = "review"               # label | review
+        self.tool = "brush"
+        self.brush = 9                        # diameter in pixels
+        self.overwrite = False
+        self.locked: set[int] = set()
+        self.edit: editing.EditSession | None = None
+        self._review_overlay = self.mode
+        self._stroke_axis: int | None = None
+        self._stroke_last: tuple[int, int, int] | None = None
+        self._derived_stale = False           # agreement/outline overlays lag the edits
+        self._recovery_asked: set[str] = set()
+        self._autosave = QTimer(self)
+        self._autosave.setSingleShot(True)
+        self._autosave.setInterval(AUTOSAVE_MS)
+        self._autosave.timeout.connect(self._write_recovery)
+        self._surface_timer = QTimer(self)
+        self._surface_timer.setSingleShot(True)
+        self._surface_timer.setInterval(SURFACE_MS)
+        self._surface_timer.timeout.connect(self._rebuild_surfaces)
         self._build_ui()
         self._build_actions()
         self._set_enabled(False)
@@ -160,12 +215,37 @@ class MainWindow(QMainWindow):
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(0)
-        rv.addWidget(self.inspector, 1)
+        # Review mode shows the verification inspector, Label mode the labels and tool
+        # options; REVIEW and HISTORY stay below in both.
+        self.label_panel = LabelPanel(self.t)
+        self.label_panel.activeChanged.connect(self._active_label_changed)
+        self.label_panel.visibilityChanged.connect(self._set_visible)
+        self.label_panel.locksChanged.connect(self._locks_changed)
+        self.label_panel.addRequested.connect(self.add_label)
+        self.label_panel.sizeChanged.connect(self._brush_size_changed)
+        self.label_panel.overwriteChanged.connect(self._overwrite_changed)
+        self.label_panel.size_slider.setValue(self.brush)
+        self.right_stack = QStackedWidget()
+        self.right_stack.addWidget(self.inspector)
+        self.right_stack.addWidget(self.label_panel)
+        rv.addWidget(self.right_stack, 1)
         rv.addWidget(self.review)
 
+        self.rail = ToolRail(self.t)
+        self.rail.toolChosen.connect(self.set_tool)
+        self.rail.undoRequested.connect(self.undo)
+        self.rail.redoRequested.connect(self.redo)
+        self.rail.saveRequested.connect(self.save_edits)
+        self.rail.setVisible(False)
+        work = QWidget()
+        wl = QHBoxLayout(work)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(0)
+        wl.addWidget(self.rail)
+        wl.addWidget(self._views(), 1)
         self.center = QStackedWidget()
         self.center.addWidget(self._empty_state())
-        self.center.addWidget(self._views())
+        self.center.addWidget(work)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(1)
@@ -194,7 +274,10 @@ class MainWindow(QMainWindow):
         self.st_author.setToolTip("Name recorded with your versions and review decisions. "
                                   "Change it in File > Your name.")
         self.st_author.setVisible(False)
-        for w in (self.st_worker, self.st_profile, self.st_image, self.st_author):
+        self.st_edit = QLabel("")
+        self.st_edit.setObjectName("EditState")
+        self.st_edit.setVisible(False)
+        for w in (self.st_worker, self.st_profile, self.st_image, self.st_author, self.st_edit):
             sb.addWidget(w)
         sb.addPermanentWidget(self.st_cursor)
         sb.addPermanentWidget(QLabel("Research use only · not for diagnostic use"))
@@ -234,6 +317,24 @@ class MainWindow(QMainWindow):
         h.addWidget(self.case_title)
         h.addStretch()
 
+        self.mode_seg = QButtonGroup(self)
+        self.mode_seg.setExclusive(True)
+        mode_box = QHBoxLayout()
+        mode_box.setSpacing(0)
+        for i, (mode, text) in enumerate((("label", "Label"), ("review", "Review"))):
+            b = QToolButton()
+            b.setText(text)
+            b.setCheckable(True)
+            b.setObjectName("SegFirst" if i == 0 else "SegLast")
+            b.clicked.connect(lambda _=False, m=mode: self.set_ui_mode(m))
+            self.mode_seg.addButton(b, i)
+            mode_box.addWidget(b)
+        self.mode_seg.button(0).setToolTip("Label mode: paint and correct masks (L)")
+        self.mode_seg.button(1).setToolTip("Review mode: verify, review and accept (L)")
+        self.mode_seg.button(1).setChecked(True)
+        h.addLayout(mode_box)
+        h.addSpacing(12)
+
         self.seg = QButtonGroup(self)
         self.seg.setExclusive(True)
         seg_box = QHBoxLayout()
@@ -250,7 +351,10 @@ class MainWindow(QMainWindow):
             self.seg.addButton(b, i)
             seg_box.addWidget(b)
         self.seg.button(0).setChecked(True)
-        h.addLayout(seg_box)
+        self.seg_box = QWidget()  # hidden in Label mode, which always shows the labels
+        self.seg_box.setLayout(seg_box)
+        seg_box.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(self.seg_box)
         h.addSpacing(8)
         self.wl_label = QLabel("")
         self.wl_label.setFont(theme.mono_font(9))
@@ -344,6 +448,10 @@ class MainWindow(QMainWindow):
             view.sliceStep.connect(self.step_slice)
             view.windowLevelDrag.connect(self._wl_drag)
             view.activated.connect(lambda v: self._activate(v.axis))
+            view.strokeStarted.connect(self._stroke_start)
+            view.strokeMoved.connect(self._stroke_move)
+            view.strokeEnded.connect(self._stroke_end)
+            view.filled.connect(self._fill)
             cell = QWidget()
             hl = QHBoxLayout(cell)
             hl.setContentsMargins(0, 0, 0, 0)
@@ -406,18 +514,32 @@ class MainWindow(QMainWindow):
         act(m, "Next finding", lambda: self.step_finding(1), ["N"])
         act(m, "Previous finding", lambda: self.step_finding(-1), ["Shift+N"])
 
+        def keys_only(keys, slot):  # bound keys whose meaning depends on the mode
+            a = QAction(self)
+            a.setShortcuts([QKeySequence(k) for k in keys])
+            a.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+            a.triggered.connect(slot)
+            self.addAction(a)
+            return a
+
+        for n in range(1, 10):
+            keys_only([str(n)], lambda _=False, k=n: self._digit(k))
+        keys_only(["]"], lambda: self._bracket(1))
+        keys_only(["["], lambda: self._bracket(-1))
+
         m = mb.addMenu("&View")
         group = QActionGroup(self)
         self.mode_actions = {}
         for mode, key in zip(MODES, "123", strict=True):
-            a = act(m, f"{mode.capitalize()} overlay", lambda _=False, md=mode: self.set_mode(md),
-                    [key], checkable=True)
+            # The key shows in the menu; the digit itself is dispatched by `_digit`.
+            a = act(m, f"{mode.capitalize()} overlay\t{key}",
+                    lambda _=False, md=mode: self.set_mode(md), checkable=True)
             group.addAction(a)
             self.mode_actions[mode] = a
         self.mode_actions["agreement"].setChecked(True)
         act(m, "Show overlay", self.toggle_overlay, ["O"])
-        act(m, "More opaque overlay", lambda: self.nudge_opacity(0.1), ["]"])
-        act(m, "Less opaque overlay", lambda: self.nudge_opacity(-0.1), ["["])
+        act(m, "More opaque overlay\t]", lambda: self.nudge_opacity(0.1))
+        act(m, "Less opaque overlay\t[", lambda: self.nudge_opacity(-0.1))
         m.addSeparator()
         self.act_cross = act(m, "Crosshair", self.toggle_crosshair, ["C"], checkable=True)
         self.act_cross.setChecked(True)
@@ -425,6 +547,30 @@ class MainWindow(QMainWindow):
         act(m, "Reset window/level", self.reset_wl, ["W"])
         m.addSeparator()
         act(m, "Light theme", self.toggle_theme, ["T"])
+
+        m = mb.addMenu("&Label")
+        self.act_label_mode = act(m, "Label mode", self.toggle_ui_mode, ["L"], checkable=True)
+        m.addSeparator()
+        self.label_actions = [
+            act(m, "Undo", self.undo, ["Ctrl+Z"]),
+            act(m, "Redo", self.redo, ["Ctrl+Y", "Ctrl+Shift+Z"]),
+            act(m, "Save as new version", self.save_edits, ["Ctrl+S"]),
+        ]
+        m.addSeparator()
+        for name, text, key in (("pointer", "Pointer", "A"), ("brush", "Brush", "B"),
+                                ("eraser", "Eraser", "E"), ("fill", "Fill", "F")):
+            self.label_actions.append(
+                act(m, text, lambda _=False, n=name: self.set_tool(n), [key]))
+        self.label_actions += [
+            act(m, "Larger brush\t]", lambda: self._bracket(1)),
+            act(m, "Smaller brush\t[", lambda: self._bracket(-1)),
+            act(m, "Paint over other labels", self._toggle_overwrite, ["Shift+O"]),
+        ]
+        m.addSeparator()
+        self.label_actions += [
+            act(m, "Find label", self.label_panel.focus_search, ["/"]),
+            act(m, "Add label…", self.add_label),
+        ]
 
         m = mb.addMenu("&Verify")
         act(m, "Verify case", self.verify_current, ["V"])
@@ -462,6 +608,15 @@ class MainWindow(QMainWindow):
             b.setEnabled(on)
         for a in getattr(self, "review_actions", []):
             a.setEnabled(on and self.project is not None)
+        labeling = on and self.project is not None
+        self.mode_seg.button(0).setEnabled(labeling)
+        self.mode_seg.button(0).setToolTip(
+            "Label mode: paint and correct masks (L)" if labeling else
+            "Labeling saves versions in a project: File > New project from this dataset")
+        if hasattr(self, "act_label_mode"):
+            self.act_label_mode.setEnabled(labeling)
+            for a in self.label_actions:
+                a.setEnabled(labeling)
         if hasattr(self, "act_new_project"):
             self.act_new_project.setEnabled(on and self.project is None)
             self.act_reload.setEnabled(self.project is not None)
@@ -486,6 +641,8 @@ class MainWindow(QMainWindow):
         self.open_folder(Path(folder) / "mivt-demo")
 
     def open_folder(self, folder: str | Path):
+        if not self._confirm_leave():
+            return
         if Project.is_project(folder):
             self.open_project(folder)
             return
@@ -497,6 +654,9 @@ class MainWindow(QMainWindow):
             return
         self.project = None
         self.dataset_root = Path(folder)
+        self.edit = None
+        if self.ui_mode == "label":
+            self.set_ui_mode("review")
         self._open_cases(cases, profile, Path(folder).name)
 
     def open_project(self, folder: str | Path):
@@ -511,6 +671,8 @@ class MainWindow(QMainWindow):
             return
         self.project = proj
         self.dataset_root = proj.data_dir
+        self.edit = None
+        self._recovery_asked.clear()
         self._open_cases([proj.display_ref(c.id) for c in proj.cases], proj.profile_path,
                          proj.config.name)
         if proj.warnings:
@@ -564,7 +726,7 @@ class MainWindow(QMainWindow):
         self.open_project(proj.folder)
 
     def reload_project(self):
-        if self.project is None:
+        if self.project is None or not self._confirm_leave():
             return
         before = {c.id: c.prediction for c in self.cases}
         current_id = self.cases[self.index].id if 0 <= self.index < len(self.cases) else None
@@ -585,6 +747,7 @@ class MainWindow(QMainWindow):
         self.index = ids.index(current_id) if current_id in ids else 0
         if current_id in changed or current_id not in ids:
             self.current = None
+            self.edit = None
             target, self.index = self.index, -1
             self.go_to(target)
         else:
@@ -627,6 +790,9 @@ class MainWindow(QMainWindow):
         c = self._project_case()
         if c is None:
             return
+        if kind == "submit" and not self._confirm_leave("Save your edits before submitting?"):
+            return
+        c = self._project_case()
         title, prompt, required = self._PROMPTS[kind]
         pos = self.position if self.current is not None else None
         dlg = NoteDialog(title, f"{c.id} · {prompt}", required, pos, self)
@@ -727,6 +893,434 @@ class MainWindow(QMainWindow):
             self.project.export_csv(path)
             self.statusBar().showMessage(f"CSV saved: {path}", 6000)
 
+    # ============================================================== label mode
+    def toggle_ui_mode(self):
+        self.set_ui_mode("review" if self.ui_mode == "label" else "label")
+
+    def set_ui_mode(self, mode: str):
+        if mode == "label" and self.project is None:
+            self.statusBar().showMessage(
+                "Labeling saves versions in a project: File > New project from this dataset.",
+                6000)
+            mode = "review"
+        changed = mode != self.ui_mode
+        self.ui_mode = mode
+        label = mode == "label"
+        self.mode_seg.button(0 if label else 1).setChecked(True)
+        self.act_label_mode.setChecked(label)
+        if not changed:
+            return
+        self.rail.setVisible(label)
+        self.right_stack.setCurrentIndex(1 if label else 0)
+        self.seg_box.setVisible(not label)
+        if label:
+            self._review_overlay = self.mode
+            self.set_mode("labels")
+            self._start_session()
+        else:
+            self._refresh_derived()
+            self.set_mode(self._review_overlay)
+            self._refresh_inspector()
+        self._apply_tool()
+        self._show_edit_state()
+
+    def _base_of(self, case_id: str) -> str:
+        c = self.project.case(case_id)
+        if c.latest is not None:
+            return c.latest.id
+        return "prediction" if c.ref.prediction is not None else "empty"
+
+    def _start_session(self):
+        """Edits apply to the case on screen; one session per case visit."""
+        if self.current is None or self.project is None:
+            return
+        d = self.current.data
+        if self.edit is None or self.edit.d is not d:
+            cid = d.ref.id
+            self.edit = editing.EditSession(d, self.current.overlay_vtk["labels"],
+                                            self._base_of(cid), self.project.recovery_path(cid))
+        self._refresh_label_panel()
+        # what Label mode shows is the panel's eye column, which lists every schema label
+        self.visible = None if not self.label_panel.hidden else self.label_panel.visible()
+        self._refresh_overlay()
+        self._apply_tool()
+        self._show_edit_state()
+        self._render_all()
+
+    def _label_rows(self) -> list[LabelRow]:
+        cfg = self.project.config.labels if self.project is not None else {}
+        rows = [LabelRow(v, lab.name, lab.group, theme.label_color(v)) for v, lab in cfg.items()]
+        present = set(self.edit.counts) if self.edit is not None else (
+            set(self.current.data.labels) if self.current is not None else set())
+        rows += [LabelRow(v, self.label_name(v), "not in schema", theme.label_color(v))
+                 for v in sorted(present - set(cfg)) if v <= 199]
+        return rows
+
+    def _volumes(self) -> dict[int, float]:
+        if self.edit is None:
+            return {}
+        vml = float(np.prod(self.edit.d.spacing)) / 1000
+        return {v: n * vml for v, n in self.edit.counts.items()}
+
+    def _refresh_label_panel(self):
+        self.label_panel.set_labels(self._label_rows(), self._volumes(),
+                                    can_add=self.project is not None)
+        self.label_panel.set_tool(self.tool)
+        self._update_size_text()
+
+    def _apply_tool(self):
+        """Tool and brush ring in every slice view; the ring takes the active label's colour."""
+        tool = self.tool if self.ui_mode == "label" else "pointer"
+        active = self.label_panel.active
+        color = theme.label_color(active) if active else self.t.text
+        if tool == "eraser":
+            color = self.t.text
+        for axis, view in self.slice_views.items():
+            ring = 0.0
+            if tool in ("brush", "eraser") and self.current is not None:
+                fine = min(s for i, s in enumerate(self.current.data.spacing) if i != axis)
+                ring = self.brush / 2 * fine
+            view.set_tool(tool, ring, color)
+        self.rail.set_tool(self.tool)
+
+    def set_tool(self, tool: str):
+        if self.ui_mode != "label":
+            self.set_ui_mode("label")
+            if self.ui_mode != "label":
+                return
+        self.tool = tool
+        self.label_panel.set_tool(tool)
+        self._apply_tool()
+
+    def _digit(self, n: int):
+        if self.ui_mode == "label":
+            self.label_panel.pick_key(n)
+        elif n <= len(MODES):
+            self.set_mode(MODES[n - 1])
+
+    def _bracket(self, step: int):
+        if self.ui_mode == "label":
+            k = max(1, round(self.brush * 0.15))  # finer steps for small brushes
+            self.label_panel.size_slider.setValue(int(np.clip(self.brush + step * k, 1, 99)))
+        else:
+            self.nudge_opacity(0.1 * step)
+
+    def _brush_size_changed(self, v: int):
+        self.brush = int(v)
+        self._update_size_text()
+        self._apply_tool()
+        self._render_all()
+
+    def _update_size_text(self):
+        if self.current is None:
+            self.label_panel.set_size_text(f"{self.brush} px")
+            return
+        sp = self.current.data.spacing
+        self.label_panel.set_size_text(f"{self.brush} px · {self.brush * min(sp[0], sp[1]):.1f} mm")
+
+    def _overwrite_changed(self, on: bool):
+        self.overwrite = bool(on)
+
+    def _toggle_overwrite(self):
+        self.label_panel.overwrite.setChecked(not self.label_panel.overwrite.isChecked())
+
+    def _active_label_changed(self, _value: int):
+        self._apply_tool()
+
+    def _locks_changed(self, locked: set[int]):
+        self.locked = set(locked)
+
+    def add_label(self):
+        if self.project is None:
+            return
+        name, ok = QInputDialog.getText(self, "Add label", "Name of the new label:")
+        if not ok or not name.strip():
+            return
+        # never reuse a value already painted in this case but missing from the schema
+        used = set(self.project.config.labels) | {r.value for r in self.label_panel.rows}
+        try:
+            value = self.project.add_label(name, value=max(used, default=0) + 1)
+        except (ProjectError, OSError) as exc:
+            QMessageBox.warning(self, "Add label", str(exc))
+            return
+        self._refresh_label_panel()
+        self.label_panel.set_active(value)
+        self.statusBar().showMessage(f"Label {name.strip()} added as value {value}.", 4000)
+
+    # --- painting -----------------------------------------------------------------------------
+    def _zyx(self, p_mm) -> tuple[int, int, int]:
+        x, y, z = self.current.data.to_index(p_mm)
+        return z, y, x
+
+    def _can_edit(self) -> bool:
+        if self.ui_mode != "label" or self.edit is None or self.current is None:
+            return False
+        active = self.label_panel.active
+        if active is None:
+            self.statusBar().showMessage("Add a label first (Label > Add label).", 4000)
+            return False
+        if active in self.locked:
+            self.statusBar().showMessage(
+                f"{self.label_name(active)} is locked. Unlock it to paint.", 4000)
+            return False
+        return True
+
+    def _paint(self, axis: int, pts) -> None:
+        d = self.current.data
+        c = L.stroke(d.prediction, pts, axis, self.brush, d.spacing, self.label_panel.active,
+                     erase=self.tool == "eraser", overwrite=self.overwrite, locked=self.locked)
+        self.edit.stroke_part(c)
+        if c is not None:
+            self._render_slices()
+
+    def _stroke_start(self, axis: int, p_mm):
+        self._stroke_axis = None
+        if not self._can_edit():
+            return
+        self._stroke_axis = axis
+        self._stroke_last = self._zyx(p_mm)
+        self._paint(axis, [self._stroke_last])
+
+    def _stroke_move(self, axis: int, p_mm):
+        if self._stroke_axis != axis:
+            return
+        pt = self._zyx(p_mm)
+        if pt != self._stroke_last:
+            self._paint(axis, [self._stroke_last, pt])
+            self._stroke_last = pt
+
+    def _stroke_end(self, axis: int):
+        if self._stroke_axis != axis or self.edit is None:
+            return
+        self._stroke_axis = None
+        self._after_edit(self.edit.end_stroke())
+
+    def _fill(self, axis: int, p_mm):
+        if not self._can_edit():
+            return
+        d = self.current.data
+        c = self.edit.single(L.fill(d.prediction, self._zyx(p_mm), axis, self.label_panel.active,
+                                    overwrite=self.overwrite, locked=self.locked))
+        if c is None:
+            self.statusBar().showMessage(
+                "Nothing to fill here: click inside an outline, on background "
+                "(or turn on paint over).", 5000)
+            return
+        self._render_slices()
+        self._after_edit(c)
+
+    def undo(self):
+        if self.edit is not None and self.ui_mode == "label":
+            self._after_edit(self.edit.undo(), "Undone")
+
+    def redo(self):
+        if self.edit is not None and self.ui_mode == "label":
+            self._after_edit(self.edit.redo(), "Redone")
+
+    def _after_edit(self, change: L.Change | None, what: str = ""):
+        if change is None:
+            return
+        self._render_slices()
+        self._derived_stale = True
+        self.label_panel.set_volumes(self._volumes())
+        if set(self.edit.counts) - {r.value for r in self.label_panel.rows}:
+            self._refresh_label_panel()
+        d = self.current.data
+        for axis, r in self.rulers.items():
+            r.set_data(d.missed[axis], d.extra[axis], d.extent[axis])
+        self._surface_timer.start()
+        self._autosave.start()
+        state = self._project_case().state if self._project_case() else ""
+        if what:
+            self.statusBar().showMessage(f"{what} ({change.voxels} voxels).", 2500)
+        elif state in ("submitted", "accepted") and self.edit.edits == 1:
+            self.statusBar().showMessage(
+                f"This case is {state}. Saving a new version puts it back in progress.", 6000)
+        self._show_edit_state()
+
+    def _render_slices(self):
+        for v in self.slice_views.values():
+            v.render()
+
+    def _rebuild_surfaces(self):
+        if self.edit is None or not self.edit.touched or self.current is None:
+            return
+        labels, self.edit.touched = set(self.edit.touched), set()
+        task = _SurfaceTask(self.current.data.ref.id, self.current.data, labels)
+        task.signals.done.connect(self._surfaces_built)
+        self.pool.start(task)
+
+    def _surfaces_built(self, case_id: str, polys: dict):
+        if self.current is None or self.current.data.ref.id != case_id:
+            return
+        for lab, poly in polys.items():
+            if poly is None:
+                self.current.surfaces.pop(lab, None)
+            else:
+                self.current.surfaces[lab] = poly
+        self.surface.update_surfaces(polys, self.visible)
+        self.surface.render()
+
+    def _refresh_derived(self):
+        """After edits, rebuild the agreement and outline overlays for Review mode."""
+        if not self._derived_stale or self.current is None:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            d = self.current.data
+            D.refresh_overlays(d)
+            self.current.overlay_vtk = overlay_images(d)
+            if self.edit is not None and self.edit.d is d:
+                self.edit.vtk = self.current.overlay_vtk["labels"]
+            for axis, r in self.rulers.items():
+                r.set_data(d.missed[axis], d.extra[axis], d.extent[axis])
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._derived_stale = False
+
+    def _show_edit_state(self):
+        e = self.edit
+        on = self.ui_mode == "label" or (e is not None and e.dirty)
+        self.st_edit.setVisible(on and e is not None)
+        if e is None:
+            self.rail.set_history(False, False, False)
+            return
+        if e.dirty:
+            auto = (f" · autosaved {time.strftime('%H:%M', time.localtime(e.autosaved_at))}"
+                    if e.autosaved_at else "")
+            text = f"Unsaved · {e.edits} edit{'s' * (e.edits != 1)}{auto} · Ctrl+S saves"
+        else:
+            text = f"Saved · {e.base}" if e.base.startswith("v") else "No edits"
+        self.st_edit.setText(text)
+        self.st_edit.setProperty("dirty", e.dirty)
+        self.st_edit.style().unpolish(self.st_edit)
+        self.st_edit.style().polish(self.st_edit)
+        self.rail.set_history(bool(e.history.undo_stack), bool(e.history.redo_stack), e.dirty)
+
+    # --- saving, leaving, recovery ------------------------------------------------------------
+    def save_edits(self) -> bool:
+        """Save the mask on screen as the case's next version (on the source grid)."""
+        e = self.edit
+        if e is None or self.project is None:
+            return True
+        if not e.dirty:
+            self.statusBar().showMessage("No unsaved changes.", 3000)
+            return True
+        import shutil
+        import tempfile
+
+        import SimpleITK as sitk
+
+        d = e.d
+        cid = d.ref.id
+        tmp = Path(tempfile.mkdtemp(prefix="mivt-save-"))
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            path = tmp / f"{cid}.nii.gz"
+            sitk.WriteImage(D.mask_image(d), str(path), True)
+            tool = "mivt-edit:recovered" if getattr(e, "recovered", False) else "mivt-edit"
+            v = self.project.save_version(cid, path, self.author, tool)
+        except (ProjectError, OSError, ValueError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Cannot save the version",
+                                f"{exc}\n\nYour edits are kept; the recovery file stays.")
+            return False
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        QApplication.restoreOverrideCursor()
+        self._autosave.stop()
+        e.saved(v.id)
+        e.recovered = False
+        row = self._row(cid)
+        self.cases[row] = self.project.display_ref(cid)
+        d.ref = self.cases[row]
+        verified = self.results.pop(cid, None) is not None
+        self.queue.set_state(row, "none")
+        self._refresh_review()
+        self._show_edit_state()
+        self.statusBar().showMessage(f"{cid}: saved {v.id}" + (" · verifying again"
+                                                               if verified else ""), 5000)
+        if verified:  # an earlier result described the old mask
+            self._submit([self.cases[row]])
+        return True
+
+    def _ask_leave(self, question: str) -> str:
+        """save | discard | cancel. A method so tests can answer it."""
+        box = QMessageBox(QMessageBox.Icon.Question, "Unsaved edits", question,
+                          QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+                          | QMessageBox.StandardButton.Cancel, self)
+        box.setDefaultButton(QMessageBox.StandardButton.Save)
+        ans = box.exec()
+        return {QMessageBox.StandardButton.Save: "save",
+                QMessageBox.StandardButton.Discard: "discard"}.get(
+            QMessageBox.StandardButton(ans), "cancel")
+
+    def _confirm_leave(self, question: str | None = None) -> bool:
+        """True when it is fine to move on: nothing unsaved, saved now, or discarded."""
+        e = self.edit
+        if e is None or not e.dirty:
+            return True
+        cid = e.d.ref.id
+        ans = self._ask_leave(question or f"{cid} has {e.edits} unsaved "
+                              f"edit{'s' * (e.edits != 1)}. Save them as a new version?")
+        if ans == "save":
+            return self.save_edits()
+        if ans == "discard":
+            self._autosave.stop()
+            e.discard_recovery()
+            self.edit = None
+            self.cache.pop(cid, None)  # the edited arrays: read the case again
+            self._derived_stale = False
+            if self.current is not None and self.current.data is e.d:
+                self.current = None
+                if question is not None:  # staying on this case: show what is stored
+                    target, self.index = self.index, -1
+                    self.go_to(target)
+            return True
+        return False
+
+    def _write_recovery(self):
+        if self.edit is not None and self.edit.write_recovery():
+            self._show_edit_state()
+
+    def _ask_restore(self, case_id: str, when: str) -> bool:
+        return QMessageBox.question(
+            self, "Restore unsaved edits?",
+            f"{case_id} has edits from {when} that were never saved (the app closed before "
+            "they were saved).\n\nRestore them? You can then save or undo them.",
+        ) == QMessageBox.StandardButton.Yes
+
+    def _offer_recovery(self):
+        if self.project is None or self.current is None:
+            return
+        cid = self.current.data.ref.id
+        path = self.project.recovery_path(cid)
+        if cid in self._recovery_asked or not path.is_file():
+            return
+        self._recovery_asked.add(cid)
+        rec = editing.read_recovery(path)
+        if rec is None:
+            return
+        meta, block = rec
+        if meta.get("base") != self._base_of(cid):
+            stale = path.with_name(f"recovery-{meta.get('base', 'old')}.npz")
+            path.replace(stale)
+            self.statusBar().showMessage(
+                f"{cid}: unsaved edits were found for an older version; kept as {stale.name}.",
+                8000)
+            return
+        when = time.strftime("%d %b %H:%M", time.localtime(meta.get("time", 0)))
+        if not self._ask_restore(cid, when):
+            path.unlink(missing_ok=True)
+            return
+        self.set_ui_mode("label")
+        self._start_session()
+        if self.edit is None or editing.restore(self.edit, meta, block) is None:
+            self.statusBar().showMessage(f"{cid}: the recovery file does not fit the case.", 6000)
+            return
+        self.edit.recovered = True
+        self._after_edit(self.edit.history.undo_stack[-1], "Restored")
+
     # ============================================================== case navigation
     def step_case(self, delta: int):
         if self.cases:
@@ -735,6 +1329,10 @@ class MainWindow(QMainWindow):
     def go_to(self, i: int):
         if not self.cases or i == self.index and self.current is not None:
             return
+        if not self._confirm_leave():
+            self.queue.set_current(self.index)  # the click selected the other row
+            return
+        self.edit = None  # undo history belongs to the case being left
         self.index = i
         ref = self.cases[i]
         self.queue.set_current(i)
@@ -803,6 +1401,9 @@ class MainWindow(QMainWindow):
         self._refresh_review()
         self.slice_views[self.active_axis].setFocus()  # not the Prev button
         self.st_image.setText(d.source)
+        if self.ui_mode == "label":
+            self._start_session()
+        self._offer_recovery()
         self.caseShown.emit(d.ref.id)
 
     # ============================================================== position & slices
@@ -1181,6 +1782,9 @@ class MainWindow(QMainWindow):
         self.queue.set_tokens(self.t)
         self.inspector.set_tokens(self.t)
         self.review.set_tokens(self.t)
+        self.rail.set_tokens(self.t)
+        self.label_panel.set_tokens(self.t)
+        self._show_edit_state()
         self._refresh_icons()
         self._refresh_inspector()
 
@@ -1199,9 +1803,17 @@ class MainWindow(QMainWindow):
             "Ctrl+Enter             submit for review (projects)\n"
             "Ctrl+Shift+A / F       accept / needs fix\n"
             "Ctrl+M, Ctrl+J         comment, next case to review\n\n"
-            "Mouse: left = crosshair, right drag = window/level,\n"
-            "wheel = slice, Ctrl+wheel = zoom, middle drag = pan,\n"
-            "double-click = reset view. Click the strip beside a view to jump."))
+            "Label mode (L switches Label / Review)\n"
+            "A B E F                pointer, brush, eraser, fill\n"
+            "1 – 9, /               pick a label, find a label\n"
+            "[ ]                    brush size\n"
+            "Shift+O                paint over other labels\n"
+            "Ctrl+Z, Ctrl+Y         undo, redo\n"
+            "Ctrl+S                 save as a new version\n\n"
+            "Mouse: left = crosshair (Label mode: paint; Shift+left =\n"
+            "crosshair), right drag = window/level, wheel = slice,\n"
+            "Ctrl+wheel = zoom, middle drag = pan, double-click = reset\n"
+            "view. Click the strip beside a view to jump."))
 
     def show_about(self):
         QMessageBox.about(self, "About mivt", (
@@ -1209,6 +1821,11 @@ class MainWindow(QMainWindow):
             "Research and engineering QA only. Not for diagnostic use."))
 
     def closeEvent(self, ev):
+        if not self._confirm_leave():
+            ev.ignore()
+            return
+        self._autosave.stop()
+        self._surface_timer.stop()
         self.jobs.shutdown()
         for v in (*self.slice_views.values(), self.surface):
             v.finalize()

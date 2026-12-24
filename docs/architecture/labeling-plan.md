@@ -183,6 +183,28 @@ decisions, is in `.impeccable/surfaces/label-mode.md`, and the chosen sketch is 
 - **Case discovery moved to `mivt_core.dataset`**, so the CLI and projects share it with the desktop. A project
   case may have only an image; it is then unlabeled.
 
+### Decisions made in L2 (2026-12-23)
+
+- **Labeling needs a project.** Label mode is off for a plain dataset, because saving creates versions. *File ▸
+  New project from this dataset* is one step.
+- **Edits happen on the display copy and are saved on the source grid.** The app shows every image turned to LPS.
+  Saving turns the mask back and copies the source geometry exactly (tested for LPS, RAS and oblique images).
+- **The brush is 2D, in the view you drag in.** The 3D brush moves to L3 with the other productive tools. Fill is
+  2D as well (4-connected, so it does not leak through an outline drawn diagonally).
+- **Undo is per case visit.** Moving to another case ends the undo history; saving does not.
+- **Recovery stores the edited box only.** The file is `annotations/<case>/recovery.npz`. It does not depend on
+  the undo history, which is trimmed past 512 MB.
+- **Keys depend on the mode.** In Label mode **1–9** pick labels and **[ ]** size the brush; in Review mode they
+  keep their meaning (overlay mode, opacity). **L** switches modes. **B**, **E** or **F** pressed in Review mode
+  switch to Label mode with that tool.
+- **Only built tools are on the rail.** The sketch showed threshold, grow, interpolate, box and point. Their
+  buttons arrive with them (L3, L6) instead of sitting there disabled.
+- **Label colours stay the palette's.** `labels.<n>.color` in the project file is stored but not used yet: the
+  palette is chosen to stay apart for colour-blind users, and a custom colour can break that. To be decided with
+  L3.
+- **Group folding is not built.** Labels are sorted by group and the group name shows on each row; search (**/**)
+  covers long lists. Folding groups waits until a customer needs 100+ labels.
+
 ### Decisions made for DICOM (2026-12-23)
 
 - **Done before L2 at the user's request.** The milestones stay in their order otherwise.
@@ -226,7 +248,7 @@ Update this table at the end of every session.
 |---|---|---|
 | L0 | done | plan, ADR 0003, PRODUCT.md; Label mode layout chosen (tool rail and inspector) and recorded in DESIGN.md (2026-12-23) |
 | L1 | done | `mivt_core.project`, `mivt project` CLI, review states in the queue, Review and History panel, CSV export, [guide with screenshots](../usage/projects.md), [format](../reference/project-format.md); requirements PRJ-1..9, UI-3 (2026-12-23) |
-| L2 | not started | |
+| L2 | done | Label mode: tool rail (pointer, brush, eraser, fill), label list (keys, eye, lock, add label, search), paint-over rule, undo/redo, save as version on the source grid, re-verify, autosave and recovery, unsaved-edits prompt; `mivt_core.labelops`; [guide with screenshots](../usage/labeling.md); requirements EDT-1..9. One brush move on 512×512×400 takes well under 10 ms (2026-12-23) |
 | L3 | not started | |
 | L4 | not started | |
 | L5 | in part | done 2026-12-23: DICOM series as case images (largest series when several), DICOM SEG export and import (desktop, CLI, projects), `mivt dicom`, [guide](../usage/dicom.md); requirements DCM-1..8. Open: series picker in the app, RTSTRUCT import, pseudonymised export, enhanced multi-frame images, sending series to a server |

@@ -6,8 +6,8 @@ stands, and a CSV export gives the overview for a team lead or a client.
 
 !!! note "What is in this release"
     Projects, versions, review decisions and the CSV export (milestone L1 of the
-    [labeling plan](../architecture/labeling-plan.md)). Painting masks in the app (Label mode) comes with L2. Until
-    then, new versions come from the predictions or from masks made in another tool
+    [labeling plan](../architecture/labeling-plan.md)). New versions come from painting in the app's Label mode
+    ([Label a dataset](labeling.md)), from the predictions, or from masks made in another tool
     (`mivt project add-version`).
 
 The screenshots come from a synthetic demo project. You can make the same one:
@@ -109,8 +109,10 @@ position:
 
 ## 4. Fix and resubmit
 
-Once L2 arrives, the annotator will fix the mask in the app, and saving will create `v0002`. Until then, correct
-the mask in another tool and add it as a version:
+The annotator opens the case, presses **L** for Label mode, corrects the mask with the brush, eraser or fill,
+and saves with **Ctrl+S**. Saving creates `v0002`. [Label a dataset](labeling.md) shows the tools.
+
+A mask corrected in another tool can be added as a version too:
 
 ```sh
 mivt project add-version liver-batch-03-labels case_002 corrected.nii.gz --tool itk-snap --note "moved the sphere"

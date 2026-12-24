@@ -218,7 +218,8 @@ def _cmd_demo(args) -> int:
     from mivt_core.phantoms import demo_case, demo_dataset
 
     if args.cases:
-        dirs = demo_dataset(args.out, n_cases=args.cases, dicom=args.dicom)
+        dirs = demo_dataset(args.out, n_cases=args.cases, dicom=args.dicom,
+                            images_only=args.images_only)
         print(f"{len(dirs)} cases in {args.out} (open the folder in the desktop app)")
         return 0
     paths = demo_case(args.out)
@@ -340,6 +341,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="write a folder-per-case dataset with N cases instead of one case")
     d.add_argument("--dicom", action="store_true",
                    help="with --cases: write each image as a synthetic DICOM CT series")
+    d.add_argument("--images-only", action="store_true",
+                   help="with --cases: images only, no masks or profile (to label from scratch)")
     d.set_defaults(fn=_cmd_demo)
 
     s = sub.add_parser("selfcheck",

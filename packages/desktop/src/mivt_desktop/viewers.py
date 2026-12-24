@@ -5,6 +5,7 @@ bypassed, so stray keys like 'q' or 'e' can never close a render window):
   left click/drag   move the crosshair          right drag   window/level
   wheel             step slice                  Ctrl+wheel   zoom
   middle drag       pan
+In Label mode with a paint tool, left drag paints instead and Shift+left moves the crosshair.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from vtkmodules.vtkCommonCore import VTK_FONT_FILE, vtkLookupTable
 from vtkmodules.vtkCommonDataModel import vtkImageData, vtkPolyData
 from vtkmodules.vtkFiltersCore import vtkPolyDataNormals, vtkWindowedSincPolyDataFilter
 from vtkmodules.vtkFiltersGeneral import vtkDiscreteFlyingEdges3D
-from vtkmodules.vtkFiltersSources import vtkLineSource, vtkSphereSource
+from vtkmodules.vtkFiltersSources import vtkLineSource, vtkRegularPolygonSource, vtkSphereSource
 from vtkmodules.vtkRenderingCore import (
     vtkActor,
     vtkImageProperty,
@@ -80,13 +81,18 @@ def style_text(t: vtkTextActor, size: int = 12, color: str = "#8B949E") -> None:
         p.SetFontFamilyToCourier()
 
 
-def to_vtk(arr_zyx: np.ndarray, spacing, origin) -> vtkImageData:
+def to_vtk(arr_zyx: np.ndarray, spacing, origin, share: bool = False) -> vtkImageData:
+    """With `share`, the VTK image uses the array's memory: edits to the (contiguous) array
+    show after `Modified()`. The array must outlive the image."""
     img = vtkImageData()
     z, y, x = arr_zyx.shape
     img.SetDimensions(x, y, z)
     img.SetSpacing(spacing)
     img.SetOrigin(origin)
-    img.GetPointData().SetScalars(numpy_to_vtk(np.ascontiguousarray(arr_zyx).ravel(), deep=True))
+    if share and not arr_zyx.flags.c_contiguous:
+        raise ValueError("a shared array must be C-contiguous")
+    flat = arr_zyx.reshape(-1) if share else np.ascontiguousarray(arr_zyx).ravel()
+    img.GetPointData().SetScalars(numpy_to_vtk(flat, deep=not share))
     return img
 
 
@@ -143,6 +149,10 @@ class SliceView(_View):
     hovered = Signal(tuple)             # LPS mm
     sliceStep = Signal(int, int)        # axis, delta
     windowLevelDrag = Signal(float, float)
+    strokeStarted = Signal(int, tuple)  # axis, LPS mm (paint tools)
+    strokeMoved = Signal(int, tuple)
+    strokeEnded = Signal(int)
+    filled = Signal(int, tuple)         # fill tool click
 
     def __init__(self, axis: int, parent=None):
         super().__init__(parent)
@@ -182,6 +192,21 @@ class SliceView(_View):
         self._texts["title"].SetInput(AXIS_NAMES[axis])
         self._position = (0.0, 0.0, 0.0)
         self._has_data = False
+        # Label mode: the tool decides what a left drag does; the ring shows the brush.
+        self.tool = "pointer"           # pointer | brush | eraser | fill
+        self._stroking = False
+        self._ring_src = vtkRegularPolygonSource()
+        self._ring_src.SetNumberOfSides(64)
+        self._ring_src.GeneratePolygonOff()
+        self._ring_src.SetNormal(*_CAMERA[axis][0])
+        ring_mapper = vtkPolyDataMapper()
+        ring_mapper.SetInputConnection(self._ring_src.GetOutputPort())
+        self._ring = vtkActor()
+        self._ring.SetMapper(ring_mapper)
+        self._ring.GetProperty().LightingOff()
+        self._ring.GetProperty().SetLineWidth(1.5)
+        self._ring.SetVisibility(False)
+        self._ring_mm = 0.0
 
     def _text(self) -> vtkTextActor:
         t = vtkTextActor()
@@ -199,6 +224,7 @@ class SliceView(_View):
             self.renderer.AddViewProp(self._stack)
             for a in self._line_actors:
                 self.renderer.AddActor(a)
+            self.renderer.AddActor(self._ring)
             self._has_data = True
         cam = self.renderer.GetActiveCamera()
         cam.ParallelProjectionOn()
@@ -267,6 +293,31 @@ class SliceView(_View):
         self._texts["index"].SetInput(
             f"{name} {idx + 1} / {n}  ·  {self.data.spacing[self.axis]:.2f} mm")
 
+    def set_tool(self, tool: str, ring_mm: float = 0.0, color: str = "#E6EDF3"):
+        """`ring_mm` is the brush radius; 0 hides the ring (pointer and fill)."""
+        self.tool = tool
+        self._ring_mm = ring_mm
+        self._ring_src.SetRadius(max(ring_mm, 0.01))
+        self._ring.GetProperty().SetColor(*_rgb(color))
+        if not ring_mm:
+            self._ring.SetVisibility(False)
+        self.setCursor(Qt.CursorShape.ArrowCursor if tool == "pointer"
+                       else Qt.CursorShape.CrossCursor)
+
+    def _move_ring(self, p_mm) -> None:
+        if not self._ring_mm or self.data is None:
+            return
+        d, _ = _CAMERA[self.axis]
+        self._ring_src.SetCenter(*(v - di * 0.6 for v, di in zip(p_mm, d, strict=True)))
+        self._ring.SetVisibility(True)
+        self.render()
+
+    def leaveEvent(self, ev):
+        if self._ring.GetVisibility():
+            self._ring.SetVisibility(False)
+            self.render()
+        super().leaveEvent(ev)
+
     def set_crosshair_visible(self, on: bool):
         for a in self._line_actors:
             a.SetVisibility(on)
@@ -308,24 +359,41 @@ class SliceView(_View):
         p[self.axis] = self._position[self.axis]
         return tuple(p)
 
+    def _paints(self, ev) -> bool:
+        return (self.tool != "pointer"
+                and not ev.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+
     def mousePressEvent(self, ev):
         self.activated.emit(self)
         self.setFocus()
         self._button = ev.button()
         self._last = ev.position()
         if ev.button() == Qt.MouseButton.LeftButton and self.data is not None:
-            self.picked.emit(self._world(ev.position().x(), ev.position().y()))
+            p = self._world(ev.position().x(), ev.position().y())
+            if self._paints(ev) and self.tool == "fill":
+                self.filled.emit(self.axis, p)
+                self._button = None
+            elif self._paints(ev):
+                self._stroking = True
+                self.strokeStarted.emit(self.axis, p)
+            else:
+                self.picked.emit(p)
 
     def mouseMoveEvent(self, ev):
         pos = ev.position()
         if self.data is not None:
-            self.hovered.emit(self._world(pos.x(), pos.y()))
+            p = self._world(pos.x(), pos.y())
+            self.hovered.emit(p)
+            self._move_ring(p)
         if self._button is None or self._last is None:
             return
         dx, dy = pos.x() - self._last.x(), pos.y() - self._last.y()
         self._last = pos
         if self._button == Qt.MouseButton.LeftButton and self.data is not None:
-            self.picked.emit(self._world(pos.x(), pos.y()))
+            if self._stroking:
+                self.strokeMoved.emit(self.axis, self._world(pos.x(), pos.y()))
+            else:
+                self.picked.emit(self._world(pos.x(), pos.y()))
         elif self._button == Qt.MouseButton.RightButton:
             self.windowLevelDrag.emit(dx, dy)
         elif self._button == Qt.MouseButton.MiddleButton:
@@ -340,8 +408,14 @@ class SliceView(_View):
 
     def mouseReleaseEvent(self, ev):
         self._button = None
+        if self._stroking:
+            self._stroking = False
+            self.strokeEnded.emit(self.axis)
 
     def mouseDoubleClickEvent(self, ev):
+        if self.tool != "pointer":  # a quick second dab, not a view reset
+            self.mousePressEvent(ev)
+            return
         self.reset_camera()
         self.render()
 
@@ -430,6 +504,31 @@ class SurfaceView(_View):
         if not keep_camera:
             self.reset_camera()
 
+    def update_surfaces(self, polys: dict[int, vtkPolyData | None], visible: set[int] | None):
+        """Replace the surfaces of some labels (None removes one) and keep the camera, unless
+        this is the first surface: then frame it."""
+        first = not self._actors
+        for lab, poly in polys.items():
+            old = self._actors.pop(lab, None)
+            if old is not None:
+                self.renderer.RemoveActor(old)
+            if poly is None:
+                continue
+            m = vtkPolyDataMapper()
+            m.SetInputData(poly)
+            m.ScalarVisibilityOff()
+            a = vtkActor()
+            a.SetMapper(m)
+            a.GetProperty().SetColor(*_rgb(theme.label_color(lab)))
+            a.GetProperty().SetSpecular(0.05)
+            a.GetProperty().SetDiffuse(0.85)
+            a.SetVisibility(visible is None or lab in visible)
+            self.renderer.AddActor(a)
+            self._actors[lab] = a
+        if first and self._actors:
+            self.reset_camera()
+        self.renderer.ResetCameraClippingRange()
+
     def set_visible_labels(self, visible: set[int]):
         for lab, a in self._actors.items():
             a.SetVisibility(lab in visible)
@@ -484,25 +583,41 @@ class SurfaceView(_View):
 
 def build_surfaces(d: D.CaseData) -> dict[int, vtkPolyData]:
     """Smoothed prediction surfaces per label. Safe to call off the UI thread (no rendering)."""
-    vol = to_vtk(d.prediction.astype(np.uint16), d.spacing, d.origin)
     out = {}
     for lab in d.labels:
-        if not (d.prediction == lab).any():
-            continue
-        fe = vtkDiscreteFlyingEdges3D()
-        fe.SetInputData(vol)
-        fe.SetValue(0, lab)
-        sm = vtkWindowedSincPolyDataFilter()
-        sm.SetInputConnection(fe.GetOutputPort())
-        sm.SetNumberOfIterations(30)
-        sm.SetPassBand(0.02)
-        sm.NonManifoldSmoothingOn()
-        sm.NormalizeCoordinatesOn()
-        nm = vtkPolyDataNormals()
-        nm.SetInputConnection(sm.GetOutputPort())
-        nm.SetFeatureAngle(80)
-        nm.Update()
-        poly = vtkPolyData()
-        poly.DeepCopy(nm.GetOutput())
-        out[lab] = poly
+        poly = build_label_surface(d.prediction, lab, d.spacing, d.origin)
+        if poly is not None:
+            out[lab] = poly
     return out
+
+
+def build_label_surface(labels: np.ndarray, lab: int, spacing, origin) -> vtkPolyData | None:
+    """One label's surface, computed on the label's bounding box only (fast after an edit).
+    None when the label has no voxels. Safe off the UI thread."""
+    m = labels == lab
+    if not m.any():
+        return None
+    lo, hi = [], []
+    for a in range(3):
+        idx = np.nonzero(m.any(axis=tuple(b for b in range(3) if b != a)))[0]
+        lo.append(max(int(idx[0]) - 1, 0))
+        hi.append(min(int(idx[-1]) + 2, m.shape[a]))
+    crop = np.ascontiguousarray(m[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]).astype(np.uint8)
+    sub_origin = tuple(o + i * s for o, i, s in zip(origin, (lo[2], lo[1], lo[0]), spacing,
+                                                      strict=True))
+    fe = vtkDiscreteFlyingEdges3D()
+    fe.SetInputData(to_vtk(crop, spacing, sub_origin))
+    fe.SetValue(0, 1)
+    sm = vtkWindowedSincPolyDataFilter()
+    sm.SetInputConnection(fe.GetOutputPort())
+    sm.SetNumberOfIterations(30)
+    sm.SetPassBand(0.02)
+    sm.NonManifoldSmoothingOn()
+    sm.NormalizeCoordinatesOn()
+    nm = vtkPolyDataNormals()
+    nm.SetInputConnection(sm.GetOutputPort())
+    nm.SetFeatureAngle(80)
+    nm.Update()
+    poly = vtkPolyData()
+    poly.DeepCopy(nm.GetOutput())
+    return poly
