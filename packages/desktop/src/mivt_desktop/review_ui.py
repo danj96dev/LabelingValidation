@@ -50,6 +50,8 @@ class ReviewPanel(QWidget):
 
     actionRequested = Signal(str)         # submit | accept | needs_fix | reopen | comment
     locationRequested = Signal(tuple)     # LPS mm of the note's position
+    compareRequested = Signal(str)        # an older version, compared with the latest
+    compareEnded = Signal()
 
     def __init__(self, tokens: theme.Tokens, parent=None):
         super().__init__(parent)
@@ -114,7 +116,8 @@ class ReviewPanel(QWidget):
         lay.addLayout(box)
 
         lay.addWidget(_rule())
-        lay.addWidget(header("History"))
+        self.history_header = header("History")
+        lay.addWidget(self.history_header)
         self.history = _Table(["Version", "By", "Made with", "Time"], right=(3,))
         hh = self.history.horizontalHeader()
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -122,7 +125,57 @@ class ReviewPanel(QWidget):
             hh.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             self.history.setColumnWidth(col, w)
         self.history.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.history.itemSelectionChanged.connect(self._selection)
+        self.history.cellDoubleClicked.connect(lambda r, _c: self._compare_row(r))
         lay.addWidget(self.history)
+        self.btn_compare = QPushButton("")
+        self.btn_compare.setObjectName("Link")
+        self.btn_compare.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_compare.setToolTip("Show what changed between the selected version and the "
+                                    "latest (double-click a version does the same)")
+        self.btn_compare.clicked.connect(lambda: self._compare_row(self._selected_row()))
+        cb = QHBoxLayout()
+        cb.setContentsMargins(12, 4, 12, 8)
+        cb.addWidget(self.btn_compare)
+        cb.addStretch()
+        self.compare_link = QWidget()
+        self.compare_link.setLayout(cb)
+        lay.addWidget(self.compare_link)
+        self._versions: list[str] = []      # newest first, as listed
+
+        # what changed between two versions, while comparing
+        self.compare_box = QWidget()
+        cl = QVBoxLayout(self.compare_box)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)          # the rule above HISTORY separates it from REVIEW
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 12, 0)
+        self.compare_header = header("Changes")
+        top.addWidget(self.compare_header)
+        self.compare_pair = QLabel("")
+        self.compare_pair.setFont(theme.mono_font(8.5))
+        top.addWidget(self.compare_pair)
+        top.addStretch()
+        self.btn_stop = QPushButton("Stop comparing  (Esc)")
+        self.btn_stop.setObjectName("Link")
+        self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_stop.clicked.connect(self.compareEnded)
+        top.addWidget(self.btn_stop)
+        cl.addLayout(top)
+        self.compare_table = _Table(["Label", "Before", "After", "Dice"], right=(1, 2, 3))
+        ch = self.compare_table.horizontalHeader()
+        ch.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col, w in ((1, 70), (2, 70), (3, 56)):
+            ch.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            self.compare_table.setColumnWidth(col, w)
+        cl.addWidget(self.compare_table)
+        self.compare_note = QLabel("")
+        self.compare_note.setObjectName("Muted")
+        self.compare_note.setWordWrap(True)
+        self.compare_note.setContentsMargins(12, 4, 12, 10)
+        cl.addWidget(self.compare_note)
+        self.compare_box.setVisible(False)
+        lay.addWidget(self.compare_box)
         self.empty_history = QLabel("No versions yet. The first save creates v0001.")
         self.empty_history.setObjectName("Muted")
         self.empty_history.setWordWrap(True)
@@ -161,6 +214,7 @@ class ReviewPanel(QWidget):
         self.btn["submit"].setText("Resubmit" if st == "needs_fix" else "Submit")
 
         self.history.setRowCount(len(c.versions))
+        self._versions = [v.id for v in reversed(c.versions)]
         for r, v in enumerate(reversed(c.versions)):
             vid = self.history.item_at(r, 0, v.id, mono=True)
             if r == 0:
@@ -174,8 +228,79 @@ class ReviewPanel(QWidget):
                                  align=Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
         rows = min(len(c.versions), 5)
         self.history.setFixedHeight(28 + 26 * max(rows, 1))
-        self.history.setVisible(bool(c.versions))
+        self.history.setVisible(bool(c.versions) and not self.compare_box.isVisible())
         self.empty_history.setVisible(not c.versions)
+        self.history.blockSignals(True)
+        self.history.clearSelection()
+        if len(c.versions) > 1:
+            self.history.selectRow(1)  # the version before the latest
+        self.history.blockSignals(False)
+        self._selection()
+
+    # ------------------------------------------------------------ comparing versions
+    def _selected_row(self) -> int:
+        rows = self.history.selectionModel().selectedRows()
+        return rows[0].row() if rows else -1
+
+    def _selection(self):
+        r = self._selected_row()
+        ok = 0 < r < len(self._versions) and not self.compare_box.isVisible()
+        self.compare_link.setVisible(ok)
+        if ok:
+            self.btn_compare.setText(f"Compare {self._versions[r]} with {self._versions[0]}")
+
+    def _compare_row(self, r: int):
+        if 0 < r < len(self._versions):
+            self.compareRequested.emit(self._versions[r])
+
+    def show_compare(self, old: str, new: str, rows: list[tuple[str, str, dict]]):
+        """rows: (label name, colour, label_diff entry)."""
+        self.compare_pair.setText(f"{old} → {new}")
+        self.compare_table.setRowCount(len(rows))
+        changed = 0
+        for r, (name, color, d) in enumerate(rows):
+            it = self.compare_table.item_at(r, 0, name)
+            it.setData(Qt.ItemDataRole.DecorationRole, _dot(color))
+            tip = (f"added {d['added_ml']:.2f} mL, removed {d['removed_ml']:.2f} mL")
+            it.setToolTip(tip)
+            right = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight
+            self.compare_table.item_at(r, 1, f"{d['old_ml']:.2f}", mono=True, align=right)
+            self.compare_table.item_at(r, 2, f"{d['new_ml']:.2f}", mono=True, align=right)
+            dice = self.compare_table.item_at(r, 3, f"{d['dice']:.3f}", mono=True, align=right)
+            dice.setToolTip(tip)
+            changed += d["dice"] < 1.0
+        self.compare_table.setFixedHeight(28 + 26 * max(min(len(rows), 6), 1))
+        self.compare_note.setText(
+            ("No label changed" if not changed else
+             f"{changed} label{'s' * (changed != 1)} changed")
+            + f" · mL · amber = added in {new}, red = removed")
+        self.compare_note.setToolTip(
+            f"In the views, amber hatching marks voxels added in {new} and red hatching voxels "
+            f"removed since {old}. The strip beside each view marks the slices that changed.")
+        self.compare_box.setVisible(True)
+        self.history.setVisible(False)   # the header names both versions
+        self.history_header.setVisible(False)
+        self._selection()
+
+    def hide_compare(self):
+        self.compare_box.setVisible(False)
+        self.history.setVisible(bool(self._versions))
+        self.history_header.setVisible(True)
+        self._selection()
+
+
+def _dot(color: str):
+    from PySide6.QtGui import QColor, QPainter, QPixmap
+
+    pm = QPixmap(20, 20)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(color))
+    p.drawRect(3, 3, 14, 14)
+    p.end()
+    pm.setDevicePixelRatio(2.0)
+    return pm
 
 
 _GLYPH = {"unlabeled": "○", "in_progress": "◐", "submitted": "●", "needs_fix": "▲",

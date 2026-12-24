@@ -3,7 +3,7 @@ version: 1
 slug: "label-mode"
 primary_target: "packages/desktop/src/mivt_desktop/main_window.py"
 related_targets: ["packages/desktop/src/mivt_desktop/panels.py", "packages/desktop/src/mivt_desktop/theme.py", "packages/desktop/src/mivt_desktop"]
-status: "confirmed 2026-12-23; L1 review parts and L2 Label mode built"
+status: "confirmed 2026-12-23; L1 review parts, L2 Label mode and L3 tools built"
 ---
 
 # Surface: Label mode (labeling and review inside the main window)
@@ -66,7 +66,8 @@ the other options were "Work strip" and "Label column"). FORM: dealt structure, 
 
 ## Resolved after confirmation (2026-12-23)
 
-- Comments: flat list per case; the panel shows the newest note. Full timeline with the L3 comparison view.
+- Comments: flat list per case; the panel shows the newest note. (A full timeline was planned with the L3
+  comparison view; it was not needed for comparing and stays open.)
 - Submit does not lock: a new version makes the case in progress again.
 - Reviewers do not paint in Review mode; they switch to Label mode.
 - Deviation: submitted is a filled blue disc, not ◆ (a solid diamond already means fail in the verdict column).
@@ -76,3 +77,10 @@ the other options were "Work strip" and "Label column"). FORM: dealt structure, 
   panel (keys, active bar, eye, lock, search, add label) and brush options, brush ring in the label colour, edit
   state in the status bar. Deviations: only built tools on the rail; no group folding yet; the pointer tool uses
   A (not in the brief) and Shift+drag moves the crosshair with any tool. Recorded in DESIGN.md.
+- Built in L3: grow tool (G) on the rail, *Fill between slices* (I) as a one-shot button under the tools,
+  tool options for tolerance, 3D (D), intensity range with Sample (Shift+I); label clean-up from a right-click
+  menu on the label list; CHANGES section (version comparison) in the review column, replacing HISTORY while
+  it is open, with the views on the agreement overlay. Deviations: threshold is a brush/fill option, not a
+  separate tool; no "timeline" of notes and versions yet (History plus the newest note cover it so far); the
+  edit state moved to the right of the status bar so temporary messages cannot cover it. Recorded in
+  DESIGN.md.

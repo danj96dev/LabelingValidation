@@ -151,6 +151,8 @@ def _cmd_project(args) -> int:
             print(f"{args.case}: saved {v.id} ({v.sha256[:12]})")
         elif args.action == "export":
             print(f"csv: {proj.export_csv(args.csv)}")
+        elif args.action == "compare":
+            return _compare_versions(proj, args.case, args.old, args.new)
         elif args.action == "export-seg":
             out = Path(args.out)
             out.mkdir(parents=True, exist_ok=True)
@@ -172,6 +174,38 @@ def _cmd_project(args) -> int:
     except (ProjectError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    return 0
+
+
+def _compare_versions(proj, case_id: str, old: str | None, new: str | None) -> int:
+    """What changed per label between two versions (default: the latest and the one before)."""
+    import SimpleITK as sitk
+
+    from mivt_core.metrics import label_diff
+    from mivt_core.project import ProjectError
+
+    c = proj.case(case_id)
+    ids = [v.id for v in c.versions]
+    new = new or (ids[-1] if ids else None)
+    old = old or (ids[ids.index(new) - 1] if new in ids and ids.index(new) > 0 else None)
+    if old is None or new is None:
+        raise ProjectError(f"{case_id} needs two versions to compare (it has {len(ids)})")
+    for v in (old, new):
+        if v not in ids:
+            raise ProjectError(f"{case_id} has no version {v} (versions: {', '.join(ids)})")
+    a = sitk.ReadImage(str(proj.version_path(case_id, old)))
+    b = sitk.ReadImage(str(proj.version_path(case_id, new)))
+    rows = label_diff(sitk.GetArrayFromImage(a), sitk.GetArrayFromImage(b), a.GetSpacing())
+    names = {v: lab.name for v, lab in proj.config.labels.items()}
+    print(f"{case_id}: {old} -> {new}")
+    print(f"  {'label':<20} {'before mL':>10} {'after mL':>10} {'added':>9} {'removed':>9} "
+          f"{'dice':>7}")
+    for r in rows:
+        name = f"[{r['label']}] {names.get(r['label'], '')}".strip()
+        print(f"  {name:<20} {r['old_ml']:10.2f} {r['new_ml']:10.2f} {r['added_ml']:9.2f} "
+              f"{r['removed_ml']:9.2f} {r['dice']:7.4f}")
+    if all(r["dice"] == 1.0 for r in rows):
+        print("  no label changed")
     return 0
 
 
@@ -310,6 +344,11 @@ def build_parser() -> argparse.ArgumentParser:
     pe = psub.add_parser("export", help="write a CSV with one row per case")
     pe.add_argument("folder")
     pe.add_argument("--csv", required=True, help="output CSV")
+    pc = psub.add_parser("compare", help="what changed per label between two versions of a case")
+    pc.add_argument("folder")
+    pc.add_argument("case")
+    pc.add_argument("old", nargs="?", help="older version (default: the one before NEW)")
+    pc.add_argument("new", nargs="?", help="newer version (default: the latest)")
     ps = psub.add_parser("export-seg",
                          help="write the latest version of every DICOM case as DICOM SEG")
     ps.add_argument("folder")

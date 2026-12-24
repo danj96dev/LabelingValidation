@@ -11,10 +11,12 @@ from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
+    QDoubleSpinBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -31,7 +33,8 @@ from mivt_desktop.panels import _rule, _Table, header
 TOOLS = (("pointer", "Pointer: move the crosshair", "A"),
          ("brush", "Brush: paint the active label", "B"),
          ("eraser", "Eraser: clear the active label", "E"),
-         ("fill", "Fill: fill a closed outline in the slice", "F"))
+         ("fill", "Fill: fill a closed outline in the slice", "F"),
+         ("grow", "Grow: click a structure to fill similar connected voxels", "G"))
 ROLE_VALUE = Qt.ItemDataRole.UserRole + 10
 
 
@@ -64,6 +67,7 @@ class KeyButton(QToolButton):
 
 class ToolRail(QWidget):
     toolChosen = Signal(str)
+    interpolateRequested = Signal()
     undoRequested = Signal()
     redoRequested = Signal()
     saveRequested = Signal()
@@ -95,6 +99,18 @@ class ToolRail(QWidget):
         lay.addSpacing(4)
         lay.addWidget(rule, 0, Qt.AlignmentFlag.AlignHCenter)
         lay.addSpacing(4)
+        self.btn_interp = KeyButton("I")
+        self.btn_interp.setToolTip("Fill between slices: fill the empty slices between "
+                                   "painted slices of the active label (I)")
+        self.btn_interp.clicked.connect(self.interpolateRequested)
+        lay.addWidget(self.btn_interp, 0, Qt.AlignmentFlag.AlignHCenter)
+        rule2 = QWidget()
+        rule2.setObjectName("RailRule")
+        rule2.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        rule2.setFixedSize(24, 1)
+        lay.addSpacing(4)
+        lay.addWidget(rule2, 0, Qt.AlignmentFlag.AlignHCenter)
+        lay.addSpacing(4)
         self.btn_undo = KeyButton("")
         self.btn_undo.setToolTip("Undo (Ctrl+Z)")
         self.btn_undo.clicked.connect(self.undoRequested)
@@ -117,6 +133,8 @@ class ToolRail(QWidget):
         for name, b in self.buttons.items():
             b.setIcon(theme.icon(name, t.text))
             b.muted = t.muted
+        self.btn_interp.setIcon(theme.icon("interpolate", t.text))
+        self.btn_interp.muted = t.muted
         self.btn_undo.setIcon(theme.icon("undo", t.text))
         self.btn_redo.setIcon(theme.icon("redo", t.text))
         self.btn_save.setIcon(theme.icon("save", t.text))
@@ -166,6 +184,11 @@ class LabelPanel(QWidget):
     addRequested = Signal()
     sizeChanged = Signal(int)
     overwriteChanged = Signal(bool)
+    threeDChanged = Signal(bool)
+    toleranceChanged = Signal(int)
+    rangeChanged = Signal()               # the range checkbox or one of its bounds
+    sampleRequested = Signal()
+    opRequested = Signal(str, int, int)   # kind, label, target (merge)
 
     def __init__(self, tokens: theme.Tokens, parent=None):
         super().__init__(parent)
@@ -216,6 +239,8 @@ class LabelPanel(QWidget):
         self.bar = _ActiveBarDelegate(self)
         self.table.setItemDelegateForColumn(0, self.bar)
         self.table.cellClicked.connect(self._clicked)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
         self.table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay.addWidget(self.table, 1)
         self.empty = QLabel("No labels yet. Add the first label to start painting.")
@@ -248,17 +273,73 @@ class LabelPanel(QWidget):
         self.size_text.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         size_row.addWidget(self.size_text)
         opts.addLayout(size_row)
+        tol_row = QHBoxLayout()
+        tol_row.setSpacing(8)
+        self.tol_caption = QLabel("Tolerance")
+        tol_row.addWidget(self.tol_caption)
+        self.tol_slider = QSlider(Qt.Orientation.Horizontal)
+        self.tol_slider.setRange(1, 50)
+        self.tol_slider.setValue(10)
+        self.tol_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tol_slider.setToolTip("How far from the clicked intensity a voxel may be, as a share "
+                                   "of the display window ( [ less, ] more )")
+        self.tol_slider.valueChanged.connect(self.toleranceChanged)
+        tol_row.addWidget(self.tol_slider, 1)
+        self.tol_text = QLabel("")
+        self.tol_text.setFont(theme.mono_font(8.5))
+        self.tol_text.setMinimumWidth(92)
+        self.tol_text.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        tol_row.addWidget(self.tol_text)
+        opts.addLayout(tol_row)
+        self.three_d = QCheckBox("3D ball across slices  (D)")
+        self.three_d.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.three_d.toggled.connect(self.threeDChanged)
+        opts.addWidget(self.three_d)
         self.overwrite = QCheckBox("Paint over other labels")
         self.overwrite.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.overwrite.setToolTip("Off: only background and the active label change. "
                                   "Locked labels never change.")
         self.overwrite.toggled.connect(self.overwriteChanged)
         opts.addWidget(self.overwrite)
+        self.range_on = QCheckBox("Only intensities in range  (Shift+I)")
+        self.range_on.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.range_on.setToolTip("Threshold-limited painting: voxels outside the range never "
+                                 "change")
+        self.range_on.toggled.connect(self._range_toggled)
+        opts.addWidget(self.range_on)
+        rr = QHBoxLayout()
+        rr.setSpacing(6)
+        rr.setContentsMargins(22, 0, 0, 0)
+        self.range_lo, self.range_hi = QDoubleSpinBox(), QDoubleSpinBox()
+        for sb in (self.range_lo, self.range_hi):
+            sb.setRange(-1e7, 1e7)
+            sb.setDecimals(0)
+            sb.setKeyboardTracking(False)
+            sb.setFont(theme.mono_font(8.5))
+            sb.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+            sb.setMinimumWidth(64)
+            sb.valueChanged.connect(lambda _=0.0: self.rangeChanged.emit())
+        rr.addWidget(self.range_lo)
+        self.range_to = QLabel("to")
+        self.range_to.setObjectName("Muted")
+        rr.addWidget(self.range_to)
+        rr.addWidget(self.range_hi)
+        rr.addStretch()
+        self.btn_sample = QPushButton("Sample")
+        self.btn_sample.setObjectName("Link")
+        self.btn_sample.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sample.setToolTip("Set the range from the voxels around the crosshair")
+        self.btn_sample.clicked.connect(self.sampleRequested)
+        rr.addWidget(self.btn_sample)
+        self.range_box = QWidget()
+        self.range_box.setLayout(rr)
+        opts.addWidget(self.range_box)
         self.hint = QLabel("")
         self.hint.setObjectName("Muted")
         self.hint.setWordWrap(True)
         opts.addWidget(self.hint)
         lay.addLayout(opts)
+        self.tool = "brush"
         self.set_tool("brush")
 
     # ------------------------------------------------------------ labels
@@ -375,20 +456,78 @@ class LabelPanel(QWidget):
 
     # ------------------------------------------------------------ tool options
     def set_tool(self, tool: str):
+        self.tool = tool
         self.tool_header.setText({"brush": "Brush", "eraser": "Eraser", "fill": "Fill",
-                                  "pointer": "Pointer"}[tool])
+                                  "grow": "Grow", "pointer": "Pointer"}[tool])
         sized = tool in ("brush", "eraser")
         for w in (self.size_caption, self.size_slider, self.size_text):
             w.setVisible(sized)
+        for w in (self.tol_caption, self.tol_slider, self.tol_text):
+            w.setVisible(tool == "grow")
+        self.three_d.setVisible(tool in ("brush", "eraser", "grow"))
+        self.three_d.setText("Grow in 3D, across slices  (D)" if tool == "grow"
+                             else "3D ball across slices  (D)")
         self.overwrite.setVisible(tool != "pointer")
         self.overwrite.setText("Erase other labels too" if tool == "eraser"
                                else "Paint over other labels")
+        ranged = tool in ("brush", "eraser", "fill")
+        self.range_on.setVisible(ranged)
+        self.range_box.setVisible(ranged)
+        self._range_toggled(self.range_on.isChecked(), emit=False)
         self.hint.setText({
             "brush": "Drag to paint in the slice. [ ] size · Shift+drag moves the crosshair.",
             "eraser": "Drag to erase the active label. [ ] size.",
             "fill": "Click inside a closed outline to fill it in this slice.",
-            "pointer": "Click to move the crosshair. B brush, E eraser, F fill.",
+            "grow": "Click a structure: connected voxels of similar intensity get the active "
+                    "label. Ctrl+Z if it leaks, then lower the tolerance.",
+            "pointer": "Click to move the crosshair. B brush, E eraser, F fill, G grow.",
         }[tool])
+
+    def _range_toggled(self, on: bool, emit: bool = True):
+        for w in (self.range_lo, self.range_hi, self.range_to, self.btn_sample):
+            w.setEnabled(on)
+        if emit:
+            self.rangeChanged.emit()
+
+    def set_range(self, lo: float, hi: float):
+        for sb, v in ((self.range_lo, lo), (self.range_hi, hi)):
+            sb.blockSignals(True)
+            sb.setValue(v)
+            sb.blockSignals(False)
+        self.rangeChanged.emit()
+
+    def window(self) -> tuple[float, float] | None:
+        """The intensity range when range limiting is on, else None."""
+        if not self.range_on.isChecked():
+            return None
+        lo, hi = self.range_lo.value(), self.range_hi.value()
+        return (min(lo, hi), max(lo, hi))
+
+    def set_tolerance_text(self, text: str):
+        self.tol_text.setText(text)
+
+    # ------------------------------------------------------------ label operations
+    def _menu(self, pos):
+        row = self.table.rowAt(pos.y())
+        if row < 0:
+            return
+        value = self.rows[row].value
+        name = self.rows[row].name
+        m = QMenu(self)
+        m.addAction(f"Keep the largest piece of {name}",
+                    lambda: self.opRequested.emit("keep_largest", value, 0))
+        m.addAction("Remove small pieces…",
+                    lambda: self.opRequested.emit("remove_small", value, 0))
+        merge = m.addMenu(f"Merge {name} into")
+        for r in self.rows:
+            if r.value != value:
+                merge.addAction(_swatch(r.color), r.name,
+                                lambda t=r.value: self.opRequested.emit("merge", value, t))
+        merge.setEnabled(len(self.rows) > 1)
+        m.addSeparator()
+        m.addAction(f"Clear {name} in this case",
+                    lambda: self.opRequested.emit("clear", value, 0))
+        m.exec(self.table.viewport().mapToGlobal(pos))
 
     def set_size_text(self, text: str):
         self.size_text.setText(text)

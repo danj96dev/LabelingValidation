@@ -129,7 +129,7 @@ my-project/
 | DICOM read/write | pydicom | MIT |
 | DICOM SEG | highdicom | MIT |
 | Image files (PNG/JPEG/TIFF) | SimpleITK (already bundled); Pillow if needed | Apache-2.0 / MIT-CMU |
-| Slice interpolation, region growing | SimpleITK (`MorphologicalContourInterpolator`, `ConnectedThreshold`) | Apache-2.0 |
+| Slice interpolation, region growing | own shape-based interpolation (SciPy distance transforms); SimpleITK `ConnectedComponent` | BSD / Apache-2.0 |
 | Model inference (later) | ONNX Runtime, or torch per ADR 0002 | MIT / BSD |
 | Pathology (L9, if ever) | tiffslide or OpenSlide | BSD / LGPL-2.1 |
 
@@ -205,6 +205,35 @@ decisions, is in `.impeccable/surfaces/label-mode.md`, and the chosen sketch is 
 - **Group folding is not built.** Labels are sorted by group and the group name shows on each row; search (**/**)
   covers long lists. Folding groups waits until a customer needs 100+ labels.
 
+### Decisions made in L3 (2026-12-23)
+
+- **Interpolation is our own shape-based interpolation**, not SimpleITK's `MorphologicalContourInterpolator`,
+  which the bundled SimpleITK build does not include. The signed distance maps of the two painted slices around
+  each gap are blended linearly. It is simple, deterministic and fast (under 0.1 s for a 512×512 gap).
+- **Only slices where the label is absent are filled.** A slice with any voxel of the label counts as
+  painted, so a label that already covers every slice (a whole organ) gets nothing. That is the right rule
+  for drawing a new structure; correcting part of a big one is done with the brush or Grow.
+- **Interpolation follows the view last worked in** (the active view), not a separate axis setting.
+- **Threshold is an option, not a tool.** *Only intensities in range* limits the brush, eraser and fill; a
+  separate threshold tool would duplicate the brush. Grow has its own tolerance around the clicked intensity,
+  as a share of the display window, so it suits any modality without typing numbers.
+- **Grow uses face connectivity** (6 in 3D, 4 in 2D) to limit leaks, a 3×3×3 mean as the seed intensity, and
+  refuses a region larger than half the image. It runs on the UI thread with a wait cursor: 3D growth of 18
+  million voxels takes about 0.7 s (SimpleITK `ConnectedComponent`; a seeded flood fill took 3.3 s).
+- **Island removal counts 26-connected pieces**, as verification counts components, so the two agree.
+- **Label clean-up lives in the label list's right-click menu and the Label menu**, not on the rail: keep the
+  largest piece, remove pieces below a size in mL, merge into another label, clear. Each is one undo step.
+- **The 3D brush is a ball of the ring's radius in mm**, toggled with **D** (shared with Grow in 3D).
+- **Version comparison reuses the agreement overlay.** The older version becomes the reference while
+  comparing, so added voxels show as *extra* (amber) and removed ones as *missed* (red), with the overview
+  strips. A CHANGES table gives per-label volume before and after, and Dice. `mivt project compare` prints the
+  same. The case is restored when comparing stops (Esc, another case, Label mode).
+- **No notes-and-versions timeline yet.** History plus the newest note were enough for comparing; a full
+  timeline waits for a need.
+- **Label colours: still the palette.** No customer has asked for custom colours, and the palette keeps labels
+  apart for colour-blind users. `labels.<n>.color` stays stored and unused.
+- **The edit state moved to the right of the status bar**, as a permanent widget: temporary messages hid it.
+
 ### Decisions made for DICOM (2026-12-23)
 
 - **Done before L2 at the user's request.** The milestones stay in their order otherwise.
@@ -249,7 +278,7 @@ Update this table at the end of every session.
 | L0 | done | plan, ADR 0003, PRODUCT.md; Label mode layout chosen (tool rail and inspector) and recorded in DESIGN.md (2026-12-23) |
 | L1 | done | `mivt_core.project`, `mivt project` CLI, review states in the queue, Review and History panel, CSV export, [guide with screenshots](../usage/projects.md), [format](../reference/project-format.md); requirements PRJ-1..9, UI-3 (2026-12-23) |
 | L2 | done | Label mode: tool rail (pointer, brush, eraser, fill), label list (keys, eye, lock, add label, search), paint-over rule, undo/redo, save as version on the source grid, re-verify, autosave and recovery, unsaved-edits prompt; `mivt_core.labelops`; [guide with screenshots](../usage/labeling.md); requirements EDT-1..9. One brush move on 512×512×400 takes well under 10 ms (2026-12-23) |
-| L3 | not started | |
+| L3 | done | fill between slices (I), Grow (G, 2D/3D, tolerance), 3D ball brush (D), intensity range for brush/eraser/fill (Shift+I, Sample), keep largest piece, remove small pieces, merge, clear; version comparison in the app (CHANGES, agreement overlay) and `mivt project compare`; [guide](../usage/labeling.md#5-label-faster); requirements EDT-10..15 (2026-12-23) |
 | L4 | not started | |
 | L5 | in part | done 2026-12-23: DICOM series as case images (largest series when several), DICOM SEG export and import (desktop, CLI, projects), `mivt dicom`, [guide](../usage/dicom.md); requirements DCM-1..8. Open: series picker in the app, RTSTRUCT import, pseudonymised export, enhanced multi-frame images, sending series to a server |
 | L6 | not started | |

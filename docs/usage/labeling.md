@@ -7,16 +7,18 @@ Labeling happens in a **project**: a folder next to your data that keeps every s
 and records the review decisions. Your data folder is only read, never changed. Projects are explained in
 [Labeling projects and review](projects.md).
 
-!!! note "What Label mode does today"
-    Available now:
+!!! note "What Label mode does"
+    - Brush, eraser and fill, in any of the three slice views, and a 3D ball brush.
+    - **Fill between slices**: paint a few slices, the app fills the rest.
+    - **Grow**: one click fills a structure of similar intensity, in a slice or in 3D.
+    - An intensity range that limits the brush, eraser and fill (threshold painting).
+    - Clean-up: keep the largest piece, remove small pieces, merge or clear a label.
+    - An active label, locked and hidden labels, and an optional "paint over other labels".
+    - Undo and redo, saving as a new version, autosave to a recovery file, and verification of the new
+      version.
+    - Comparing two versions of a case.
 
-    - brush, eraser and fill, in any of the three slice views;
-    - an active label, with locked and hidden labels and an optional "paint over other labels";
-    - undo and redo;
-    - saving as a new version, autosave to a recovery file, and verification of the new version.
-
-    Coming in milestone L3: interpolation between slices, a threshold-limited brush, region growing and a 3D
-    brush. Until then a structure is painted slice by slice. See the
+    Boxes, points and polygons, 2D images and model pre-labels come later: see the
     [labeling plan](../architecture/labeling-plan.md).
 
 The screenshots use synthetic DICOM data. To follow along with the same data:
@@ -102,6 +104,10 @@ Choose a label, then a tool from the rail. Each tool's key is shown in the corne
 | Brush | B | Drag to paint the active label in the slice under the mouse |
 | Eraser | E | Drag to clear the active label |
 | Fill | F | Click inside a closed outline to fill it, in that slice only |
+| Grow | G | Click a structure: connected voxels of similar intensity get the label (see [step 5](#5-label-faster)) |
+
+Below the tools, **Fill between slices** (**I**) fills the slices between the ones you painted (see
+[step 5](#5-label-faster)).
 
 - The brush paints in the view you drag in: axial, sagittal or coronal.
 - The ring around the mouse shows the brush size, in the active label's colour.
@@ -117,10 +123,8 @@ A quick way to label a compact structure is to trace its edge with a small brush
 
 ![Fill (F) completes the slice](../assets/guide/label/l05-filled.png)
 
-Repeat this on each slice. **↑** and **↓** step through slices. The 3D view updates shortly after each
-stroke, so you can see the shape grow and spot a missed slice:
-
-![The structure painted on every slice](../assets/guide/label/l06-painted.png)
+**↑** and **↓** step through slices. You don't have to paint every slice: step 5 shows how to fill the
+slices in between.
 
 ### Rules that protect your work
 
@@ -133,12 +137,81 @@ stroke, so you can see the shape grow and spot a missed slice:
 - **Fill** fills the connected area that has the same value as the voxel you click. It is meant for the
   inside of an outline. If the outline has a gap, the fill leaks out: **Ctrl+Z** undoes it.
 
-**Ctrl+Z** undoes and **Ctrl+Y** redoes, one stroke or fill at a time. Undo memory grows with the size of
-your edits, not with the size of the volume.
+**Ctrl+Z** undoes and **Ctrl+Y** redoes, one stroke, fill or other operation at a time. Undo memory grows
+with the size of your edits, not with the size of the volume.
 
-## 5. Save as a version
+## 5. Label faster
 
-The status bar shows that there are unsaved changes, and the save button on the rail turns amber:
+### Fill between slices
+
+Outline and fill the structure on a few slices only: the first, the last, and wherever its shape changes.
+Here the sphere is painted on five of its slices, seen in the coronal view:
+
+![Five painted slices](../assets/guide/label/l10-key-slices.png)
+
+Press **I**, or the button below the tools on the rail. The empty slices between painted ones are filled,
+the shape changing smoothly from one painted slice to the next:
+
+![The slices in between, filled](../assets/guide/label/l11-filled-between.png)
+
+- It works along the view you last painted in: paint in the axial view to fill between axial slices.
+- Only slices where the active label has **no voxels at all** are filled. Painted slices are kept as they
+  are. To redo a slice, clear it with the eraser and press **I** again.
+- The paint rule applies: other labels are kept unless *Paint over other labels* is on.
+- It is one step: **Ctrl+Z** undoes all of it.
+- Check the result slice by slice. Where the shape changes a lot between two painted slices, paint one more
+  slice there and press **I** again.
+
+### Grow a structure with one click
+
+Choose **Grow** (**G**) and click inside a structure that stands out from its surroundings. Every connected
+voxel whose intensity is close to the clicked one gets the active label:
+
+![The box grown in 3D with one click; the sphere filled between slices](../assets/guide/label/l06-painted.png)
+
+![Grow options](../assets/guide/label/l12-grow-options.png)
+
+- **Tolerance** sets how close is close enough, as a share of the window/level width (shown as ± in image
+  units). **[** and **]** change it. If the region leaks into a neighbour, press **Ctrl+Z**, lower the
+  tolerance and click again.
+- **Grow in 3D** (**D**) grows across slices; off, it fills only the slice you click.
+- Growing never passes through another label unless *Paint over other labels* is on, and never through a
+  locked label. You can paint a short barrier with the brush to stop a leak.
+- A region that would cover more than half of the image is refused: that is almost always a leak.
+
+### 3D brush
+
+**D** also turns the brush and eraser into a **ball** that paints across slices, with the same size as
+the ring. It is quick for rough shapes and for corrections that span several slices.
+
+### Paint only a range of intensities
+
+Turn on *Only intensities in range* (**Shift+I**) in the brush, eraser or fill options. Voxels outside the
+range never change, so you can paint loosely over the edge of a bright structure and only the structure is
+labeled.
+
+![Brush options with an intensity range](../assets/guide/label/l13-range-options.png)
+
+Type the range, or put the crosshair on the structure (**Shift+click**) and click **Sample**: the range
+becomes the intensities around the crosshair.
+
+### Clean up a label
+
+Right-click a label in the list, or use the *Label* menu for the active label:
+
+| Command | What it does |
+|---|---|
+| Keep the largest piece | Erases every piece of the label except the largest (pieces touching at a corner count as one, as in verification) |
+| Remove small pieces… | Erases the pieces smaller than a size you give, in mL |
+| Merge into | Turns every voxel of the label into another label |
+| Clear in this case | Erases the label in this case. The label stays in the schema |
+
+Each is one undo step. Locked labels are never changed.
+
+## 6. Save as a version
+
+The status bar shows that there are unsaved changes (bottom right), and the save button on the rail turns
+amber:
 
 ![Unsaved changes in the status bar](../assets/guide/label/l07-unsaved.png)
 
@@ -171,7 +244,7 @@ When you open the case again, the app offers to restore the edits. After a resto
 save them; History then shows *edited (recovered)*. If someone else saved a newer version in the meantime,
 the old edits are not applied: they are set aside as `recovery-<version>.npz` and the status bar says so.
 
-## 6. Submit for review
+## 7. Submit for review
 
 Press **Ctrl+Enter** to submit, with an optional note for the reviewer. The case shows as *submitted* (●)
 in the queue:
@@ -181,19 +254,47 @@ in the queue:
 The reviewer works in Review mode: [review a submission](projects.md#3-review-needs-fix). To fix a case
 sent back with *needs fix*, open it, switch to Label mode, correct it, save and resubmit.
 
+## 8. Compare versions
+
+To see what changed between two versions, for example after a correction, go to Review mode. Under
+**History**, the version before the latest is selected: click **Compare v0001 with v0002**, or
+double-click any older version. *Review ▸ Compare with previous version* does the same.
+
+![Comparing two versions](../assets/guide/label/l14-compare.png)
+
+- The views switch to the agreement overlay. **Amber hatching** marks voxels added in the newer version,
+  **red hatching** voxels removed since the older one. The strips beside the views mark the slices that
+  changed.
+- **Changes** lists every label with its volume before and after and the Dice between the two versions
+  (1.000 = unchanged). Hover a row for the added and removed volume.
+
+![The Changes table](../assets/guide/label/l14b-compare-panel.png)
+
+**Esc** or *Stop comparing* goes back. Moving to another case or switching to Label mode stops comparing
+as well. On the command line:
+
+```sh
+mivt project compare ct-labels case_001            # the latest version and the one before
+mivt project compare ct-labels case_001 v0001 v0003
+```
+
 ## Keys in Label mode
 
 | Key | Action |
 |---|---|
 | L | Label mode / Review mode |
-| A, B, E, F | pointer, brush, eraser, fill |
+| A, B, E, F, G | pointer, brush, eraser, fill, grow |
 | 1–9, / | choose a label, find a label |
-| [ ] | brush size |
+| [ ] | brush size (Grow: tolerance) |
+| I | fill between slices |
+| D | 3D: ball brush, grow across slices |
+| Shift+I | only intensities in range |
 | Shift+O | paint over other labels |
 | Shift+drag | move the crosshair |
 | Ctrl+Z, Ctrl+Y | undo, redo |
 | Ctrl+S | save as a new version |
 | Ctrl+Enter | submit for review |
 | J / K | next / previous case (asks first if there are unsaved edits) |
+| Esc | stop comparing versions |
 
 In Review mode, **1 2 3** switch the overlay mode and **[ ]** change the overlay opacity, as before.

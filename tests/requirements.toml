@@ -273,3 +273,27 @@ text = "Unsaved edits are written to a recovery file while you work; after a cra
 [EDT-9]
 area = "Editing"
 text = "Moving to another case or closing the window with unsaved edits asks to save, discard or stay."
+
+[EDT-10]
+area = "Editing"
+text = "Fill between slices fills the empty slices between painted slices of a label along the chosen axis, by shape-based interpolation; painted slices and other labels stay unchanged, and it is one undo step."
+
+[EDT-11]
+area = "Editing"
+text = "With an intensity range on, the brush, eraser and fill change only voxels whose image intensity lies inside the range."
+
+[EDT-12]
+area = "Editing"
+text = "Region growing fills the face-connected voxels of similar intensity around the clicked voxel, in the slice or in 3D, never through protected labels; a region larger than the limit changes nothing; 3D growth of 18 million voxels takes under 2.5 s."
+
+[EDT-13]
+area = "Editing"
+text = "Island removal keeps the largest piece or removes pieces below a size (26-connected, as verification counts components); relabelling merges a label into another or clears it; locked labels are refused."
+
+[EDT-14]
+area = "Editing"
+text = "The 3D brush paints a ball that is round in millimetres across slices, the same whichever view it is dragged in."
+
+[EDT-15]
+area = "Editing"
+text = "Two versions of a case can be compared: per label the volume before and after, added and removed volume and Dice, and in the views added and removed voxels; leaving the comparison restores the case as it was."

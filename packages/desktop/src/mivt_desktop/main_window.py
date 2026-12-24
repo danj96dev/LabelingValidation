@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from mivt_core import labelops as L
 from mivt_core.buildinfo import version_string
+from mivt_core.metrics import label_diff, voxel_volume_ml
 from mivt_core.profile import Profile, load_profile
 from mivt_core.project import Project, ProjectError, default_author
 from mivt_desktop import data as D
@@ -164,6 +165,10 @@ class MainWindow(QMainWindow):
         self.tool = "brush"
         self.brush = 9                        # diameter in pixels
         self.overwrite = False
+        self.three_d = False                  # 3D ball brush, grow in 3D
+        self.tolerance = 10                   # grow: % of the display window width
+        self._range_set = False               # range limit initialised from the first case
+        self._compare: dict | None = None     # version comparison on screen
         self.locked: set[int] = set()
         self.edit: editing.EditSession | None = None
         self._review_overlay = self.mode
@@ -208,6 +213,8 @@ class MainWindow(QMainWindow):
         self.review = ReviewPanel(self.t)
         self.review.actionRequested.connect(self.review_action)
         self.review.locationRequested.connect(self.set_position)
+        self.review.compareRequested.connect(self.compare_versions)
+        self.review.compareEnded.connect(self.end_compare)
         self.review.setVisible(False)
         right = QWidget()
         right.setObjectName("Panel")
@@ -225,14 +232,21 @@ class MainWindow(QMainWindow):
         self.label_panel.sizeChanged.connect(self._brush_size_changed)
         self.label_panel.overwriteChanged.connect(self._overwrite_changed)
         self.label_panel.size_slider.setValue(self.brush)
+        self.label_panel.threeDChanged.connect(self._three_d_changed)
+        self.label_panel.toleranceChanged.connect(self._tolerance_changed)
+        self.label_panel.sampleRequested.connect(self.sample_range)
+        self.label_panel.opRequested.connect(self.label_op)
         self.right_stack = QStackedWidget()
         self.right_stack.addWidget(self.inspector)
         self.right_stack.addWidget(self.label_panel)
+        # the stack may shrink (its tables scroll), so REVIEW, HISTORY and CHANGES keep room
+        self.right_stack.setMinimumHeight(240)
         rv.addWidget(self.right_stack, 1)
         rv.addWidget(self.review)
 
         self.rail = ToolRail(self.t)
         self.rail.toolChosen.connect(self.set_tool)
+        self.rail.interpolateRequested.connect(self.interpolate)
         self.rail.undoRequested.connect(self.undo)
         self.rail.redoRequested.connect(self.redo)
         self.rail.saveRequested.connect(self.save_edits)
@@ -277,8 +291,10 @@ class MainWindow(QMainWindow):
         self.st_edit = QLabel("")
         self.st_edit.setObjectName("EditState")
         self.st_edit.setVisible(False)
-        for w in (self.st_worker, self.st_profile, self.st_image, self.st_author, self.st_edit):
+        for w in (self.st_worker, self.st_profile, self.st_image, self.st_author):
             sb.addWidget(w)
+        # permanent: temporary messages hide normal widgets, and unsaved edits must stay visible
+        sb.addPermanentWidget(self.st_edit)
         sb.addPermanentWidget(self.st_cursor)
         sb.addPermanentWidget(QLabel("Research use only · not for diagnostic use"))
 
@@ -451,7 +467,7 @@ class MainWindow(QMainWindow):
             view.strokeStarted.connect(self._stroke_start)
             view.strokeMoved.connect(self._stroke_move)
             view.strokeEnded.connect(self._stroke_end)
-            view.filled.connect(self._fill)
+            view.filled.connect(self._click_tool)
             cell = QWidget()
             hl = QHBoxLayout(cell)
             hl.setContentsMargins(0, 0, 0, 0)
@@ -558,13 +574,27 @@ class MainWindow(QMainWindow):
         ]
         m.addSeparator()
         for name, text, key in (("pointer", "Pointer", "A"), ("brush", "Brush", "B"),
-                                ("eraser", "Eraser", "E"), ("fill", "Fill", "F")):
+                                ("eraser", "Eraser", "E"), ("fill", "Fill", "F"),
+                                ("grow", "Grow region", "G")):
             self.label_actions.append(
                 act(m, text, lambda _=False, n=name: self.set_tool(n), [key]))
         self.label_actions += [
             act(m, "Larger brush\t]", lambda: self._bracket(1)),
             act(m, "Smaller brush\t[", lambda: self._bracket(-1)),
             act(m, "Paint over other labels", self._toggle_overwrite, ["Shift+O"]),
+            act(m, "3D brush / grow in 3D", self._toggle_three_d, ["D"]),
+            act(m, "Only intensities in range", self._toggle_range, ["Shift+I"]),
+            act(m, "Sample range at crosshair", self.sample_range),
+        ]
+        m.addSeparator()
+        self.label_actions += [
+            act(m, "Fill between slices", self.interpolate, ["I"]),
+            act(m, "Keep largest piece of active label",
+                lambda: self._active_op("keep_largest")),
+            act(m, "Remove small pieces of active label…",
+                lambda: self._active_op("remove_small")),
+            act(m, "Merge active label into…", lambda: self._active_op("merge")),
+            act(m, "Clear active label in this case", lambda: self._active_op("clear")),
         ]
         m.addSeparator()
         self.label_actions += [
@@ -575,7 +605,8 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Verify")
         act(m, "Verify case", self.verify_current, ["V"])
         act(m, "Verify all cases", self.verify_all, ["Shift+V"])
-        act(m, "Cancel", self.jobs.cancel, ["Esc"])
+        act(m, "Cancel\tEsc", self.jobs.cancel)
+        keys_only(["Esc"], self._escape)
         act(m, "Processing location…", self.choose_location)
         m.addSeparator()
         act(m, "Open report", self.open_report, ["Ctrl+R"])
@@ -593,6 +624,7 @@ class MainWindow(QMainWindow):
         ]
         m.addSeparator()
         self.review_actions += [
+            act(m, "Compare with previous version", self.compare_previous),
             act(m, "Next case to review", self.next_to_review, ["Ctrl+J"]),
             act(m, "Export review CSV…", self.export_csv),
         ]
@@ -643,6 +675,7 @@ class MainWindow(QMainWindow):
     def open_folder(self, folder: str | Path):
         if not self._confirm_leave():
             return
+        self.end_compare()
         if Project.is_project(folder):
             self.open_project(folder)
             return
@@ -728,6 +761,7 @@ class MainWindow(QMainWindow):
     def reload_project(self):
         if self.project is None or not self._confirm_leave():
             return
+        self.end_compare()
         before = {c.id: c.prediction for c in self.cases}
         current_id = self.cases[self.index].id if 0 <= self.index < len(self.cases) else None
         self.project.reload()
@@ -914,6 +948,7 @@ class MainWindow(QMainWindow):
         self.right_stack.setCurrentIndex(1 if label else 0)
         self.seg_box.setVisible(not label)
         if label:
+            self.end_compare()
             self._review_overlay = self.mode
             self.set_mode("labels")
             self._start_session()
@@ -939,6 +974,7 @@ class MainWindow(QMainWindow):
             cid = d.ref.id
             self.edit = editing.EditSession(d, self.current.overlay_vtk["labels"],
                                             self._base_of(cid), self.project.recovery_path(cid))
+        self._init_range()
         self._refresh_label_panel()
         # what Label mode shows is the panel's eye column, which lists every schema label
         self.visible = None if not self.label_panel.hidden else self.label_panel.visible()
@@ -999,7 +1035,9 @@ class MainWindow(QMainWindow):
             self.set_mode(MODES[n - 1])
 
     def _bracket(self, step: int):
-        if self.ui_mode == "label":
+        if self.ui_mode == "label" and self.tool == "grow":
+            self.label_panel.tol_slider.setValue(int(np.clip(self.tolerance + step, 1, 50)))
+        elif self.ui_mode == "label":
             k = max(1, round(self.brush * 0.15))  # finer steps for small brushes
             self.label_panel.size_slider.setValue(int(np.clip(self.brush + step * k, 1, 99)))
         else:
@@ -1012,6 +1050,7 @@ class MainWindow(QMainWindow):
         self._render_all()
 
     def _update_size_text(self):
+        self.label_panel.set_tolerance_text(f"{self.tolerance}% · ± {self._tolerance_value():.0f}")
         if self.current is None:
             self.label_panel.set_size_text(f"{self.brush} px")
             return
@@ -1020,6 +1059,60 @@ class MainWindow(QMainWindow):
 
     def _overwrite_changed(self, on: bool):
         self.overwrite = bool(on)
+
+    def _three_d_changed(self, on: bool):
+        self.three_d = bool(on)
+
+    def _toggle_three_d(self):
+        self.label_panel.three_d.setChecked(not self.label_panel.three_d.isChecked())
+        self.statusBar().showMessage(
+            ("3D on: the brush paints a ball across slices, grow fills in 3D." if self.three_d
+             else "3D off: tools work in the slice you click."), 3000)
+
+    def _toggle_range(self):
+        on = not self.label_panel.range_on.isChecked()
+        self.label_panel.range_on.setChecked(on)
+        w = self.label_panel.window()
+        self.statusBar().showMessage(
+            f"Painting limited to intensities {w[0]:.0f} to {w[1]:.0f}." if on and w
+            else "Intensity range off.", 3000)
+
+    def _tolerance_changed(self, v: int):
+        self.tolerance = int(v)
+        self._update_size_text()
+
+    def _tolerance_value(self) -> float:
+        """Grow tolerance in image intensity units: a share of the display window width."""
+        width = self.window_level[0] if self.window_level else 100.0
+        return self.tolerance / 100 * width
+
+    def _init_range(self):
+        """The intensity range starts as the display window of the first case labelled."""
+        if self._range_set or self.current is None or self.window_level is None:
+            return
+        w, c = self.window_level
+        self.label_panel.set_range(c - w / 4, c + w / 4)
+        self._range_set = True
+
+    def sample_range(self):
+        """Range from the voxels around the crosshair: their mean ± 2.5 standard deviations
+        (at least 2% of the display window either side), and range limiting on."""
+        if self.current is None:
+            return
+        if self.ui_mode != "label":
+            self.set_ui_mode("label")
+            if self.ui_mode != "label":
+                return
+        d = self.current.data
+        z, y, x = self._zyx(self.position)
+        block = d.image[max(z - 1, 0):z + 2, max(y - 2, 0):y + 3, max(x - 2, 0):x + 3]
+        m, sd = float(block.mean()), float(block.std())
+        half = max(2.5 * sd, 0.02 * (self.window_level[0] if self.window_level else 100.0))
+        self.label_panel.set_range(m - half, m + half)
+        self.label_panel.range_on.setChecked(True)
+        self.statusBar().showMessage(
+            f"Range {m - half:.0f} to {m + half:.0f}, sampled at the crosshair. Brush, eraser "
+            "and fill now change only voxels in it (Shift+I turns it off).", 6000)
 
     def _toggle_overwrite(self):
         self.label_panel.overwrite.setChecked(not self.label_panel.overwrite.isChecked())
@@ -1068,7 +1161,8 @@ class MainWindow(QMainWindow):
     def _paint(self, axis: int, pts) -> None:
         d = self.current.data
         c = L.stroke(d.prediction, pts, axis, self.brush, d.spacing, self.label_panel.active,
-                     erase=self.tool == "eraser", overwrite=self.overwrite, locked=self.locked)
+                     erase=self.tool == "eraser", overwrite=self.overwrite, locked=self.locked,
+                     ball=self.three_d, image=d.image, window=self.label_panel.window())
         self.edit.stroke_part(c)
         if c is not None:
             self._render_slices()
@@ -1095,19 +1189,145 @@ class MainWindow(QMainWindow):
         self._stroke_axis = None
         self._after_edit(self.edit.end_stroke())
 
+    def _click_tool(self, axis: int, p_mm):
+        if self.tool == "grow":
+            self._grow(axis, p_mm)
+        else:
+            self._fill(axis, p_mm)
+
     def _fill(self, axis: int, p_mm):
         if not self._can_edit():
             return
         d = self.current.data
         c = self.edit.single(L.fill(d.prediction, self._zyx(p_mm), axis, self.label_panel.active,
-                                    overwrite=self.overwrite, locked=self.locked))
+                                    overwrite=self.overwrite, locked=self.locked,
+                                    image=d.image, window=self.label_panel.window()))
         if c is None:
             self.statusBar().showMessage(
                 "Nothing to fill here: click inside an outline, on background "
-                "(or turn on paint over).", 5000)
+                "(or turn on paint over)"
+                + (", within the intensity range." if self.label_panel.window() else "."), 5000)
             return
         self._render_slices()
         self._after_edit(c)
+
+    def _grow(self, axis: int, p_mm):
+        if not self._can_edit():
+            return
+        d = self.current.data
+        tol = self._tolerance_value()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            c = L.grow(d.prediction, d.image, self._zyx(p_mm), self.label_panel.active, tol,
+                       plane_axis=None if self.three_d else axis, overwrite=self.overwrite,
+                       locked=self.locked, max_voxels=d.prediction.size // 2)
+        finally:
+            QApplication.restoreOverrideCursor()
+        c = self.edit.single(c)
+        if c is None:
+            self.statusBar().showMessage(
+                "Nothing grown: the region would cover more than half the image, or the "
+                "clicked voxel already holds a label. Lower the tolerance ( [ ) or click "
+                "elsewhere.", 6000)
+            return
+        where = "in 3D" if self.three_d else "in this slice"
+        self._after_edit(c, f"Grown {where} at ± {tol:.0f}")
+
+    def interpolate(self):
+        """Fill the empty slices between painted slices of the active label, along the view
+        last worked in."""
+        if self.ui_mode != "label":
+            self.set_ui_mode("label")
+        if not self._can_edit():
+            return
+        d = self.current.data
+        axis = self.active_axis
+        view = ("sagittal", "coronal", "axial")[axis]
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            c = L.interpolate(d.prediction, self.label_panel.active, axis,
+                              overwrite=self.overwrite, locked=self.locked)
+        finally:
+            QApplication.restoreOverrideCursor()
+        c = self.edit.single(c)
+        if c is None:
+            self.statusBar().showMessage(
+                f"Nothing to fill between: paint {self.label_name(self.label_panel.active)} on "
+                f"two or more {view} slices with empty slices between them (the {view} view is "
+                "the last one you worked in).", 7000)
+            return
+        self._after_edit(c, f"Filled between {view} slices")
+
+    def _active_op(self, kind: str):
+        if self.ui_mode != "label":
+            self.set_ui_mode("label")
+            if self.ui_mode != "label":
+                return
+        if self.label_panel.active is not None:
+            self.label_op(kind, self.label_panel.active, 0)
+
+    def _pick_target(self, value: int) -> int | None:
+        """Ask which label to merge `value` into. A method so tests can answer it."""
+        rows = [r for r in self.label_panel.rows if r.value != value]
+        if not rows:
+            return None
+        names = [f"{r.name} ({r.value})" for r in rows]
+        name, ok = QInputDialog.getItem(self, "Merge label",
+                                        f"Merge {self.label_name(value)} into:", names, 0, False)
+        return rows[names.index(name)].value if ok else None
+
+    def _ask_min_ml(self, value: int) -> float | None:
+        """Pieces smaller than this many mL are removed. A method so tests can answer it."""
+        ml, ok = QInputDialog.getDouble(
+            self, "Remove small pieces",
+            f"Remove pieces of {self.label_name(value)} smaller than (mL):", 0.1, 0.0, 1e6, 3)
+        return ml if ok else None
+
+    def label_op(self, kind: str, value: int, target: int):
+        """keep_largest | remove_small | merge | clear on one label, as one undo step."""
+        if self.ui_mode != "label" or self.edit is None or self.current is None:
+            return
+        name = self.label_name(value)
+        if value in self.locked or (kind == "merge" and target in self.locked):
+            self.statusBar().showMessage("Locked labels never change. Unlock it first.", 4000)
+            return
+        d = self.current.data
+        if kind == "merge" and not target:
+            target = self._pick_target(value)
+            if target is None:
+                return
+        min_voxels = 0
+        if kind == "remove_small":
+            ml = self._ask_min_ml(value)
+            if ml is None:
+                return
+            min_voxels = int(np.ceil(ml / voxel_volume_ml(d.spacing)))
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            if kind == "keep_largest":
+                c = L.remove_islands(d.prediction, value, keep_largest=True, locked=self.locked)
+            elif kind == "remove_small":
+                c = L.remove_islands(d.prediction, value, min_voxels=min_voxels,
+                                     locked=self.locked)
+            elif kind == "merge":
+                c = L.relabel(d.prediction, value, target, locked=self.locked)
+            else:
+                c = L.relabel(d.prediction, value, 0, locked=self.locked)
+        finally:
+            QApplication.restoreOverrideCursor()
+        c = self.edit.single(c)
+        if c is None:
+            self.statusBar().showMessage({
+                "keep_largest": f"{name} is already one piece (or empty).",
+                "remove_small": f"{name} has no pieces that small.",
+            }.get(kind, f"{name} has no voxels in this case."), 4000)
+            return
+        self._after_edit(c, {"keep_largest": f"{name}: kept the largest piece",
+                             "remove_small": f"{name}: removed small pieces",
+                             "merge": f"{name} merged into {self.label_name(target)}",
+                             "clear": f"{name} cleared"}[kind])
+        if kind in ("merge", "clear"):
+            self._refresh_label_panel()
 
     def undo(self):
         if self.edit is not None and self.ui_mode == "label":
@@ -1321,6 +1541,88 @@ class MainWindow(QMainWindow):
         self.edit.recovered = True
         self._after_edit(self.edit.history.undo_stack[-1], "Restored")
 
+    # --- comparing versions -------------------------------------------------------------------
+    def _escape(self):
+        if self._compare is not None:
+            self.end_compare()
+        else:
+            self.jobs.cancel()
+
+    def compare_previous(self):
+        c = self._project_case()
+        if c is None or len(c.versions) < 2:
+            self.statusBar().showMessage("This case has fewer than two versions.", 4000)
+            return
+        self.compare_versions(c.versions[-2].id)
+
+    def compare_versions(self, old_id: str):
+        """Show what changed from an older version to the latest: per-label volumes and Dice,
+        and in the views added (amber) and removed (red) voxels."""
+        c = self._project_case()
+        if c is None or self.current is None or c.latest is None:
+            return
+        if self.edit is not None and self.edit.dirty:
+            self.statusBar().showMessage(
+                "Save or undo your edits before comparing versions.", 5000)
+            return
+        if old_id == c.latest.id:
+            return
+        import SimpleITK as sitk
+
+        self.end_compare()
+        if self.ui_mode == "label":
+            self.set_ui_mode("review")
+        d = self.current.data
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            img = D._orient(sitk.ReadImage(str(self.project.version_path(c.id, old_id))))
+            old = sitk.GetArrayFromImage(img).astype(np.uint16)
+            if old.shape != d.prediction.shape:
+                raise ValueError(f"{old_id} is on a different grid")
+            rows = label_diff(old, d.prediction, d.spacing)
+            self._compare = {"case": c.id, "old": old_id, "new": c.latest.id,
+                             "reference": d.reference, "mode": self.mode}
+            d.reference = old
+            self._rebuild_overlays()
+        except (OSError, RuntimeError, ValueError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Cannot compare", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        self.set_mode("agreement")
+        self.review.show_compare(old_id, c.latest.id, [
+            (self.label_name(r["label"]), theme.label_color(r["label"]), r) for r in rows])
+        self.statusBar().showMessage(
+            f"Comparing {old_id} → {c.latest.id}: amber = added, red = removed. Esc stops.", 6000)
+
+    def end_compare(self):
+        cmp, self._compare = self._compare, None
+        if cmp is None:
+            return
+        self.review.hide_compare()
+        if self.current is None or self.current.data.ref.id != cmp["case"]:
+            # the case on screen changed: put the reference back in the cached data
+            loaded = self.cache.get(cmp["case"])
+            if loaded is not None:
+                loaded.data.reference = cmp["reference"]
+                D.refresh_overlays(loaded.data)
+                loaded.overlay_vtk = overlay_images(loaded.data)
+            return
+        self.current.data.reference = cmp["reference"]
+        self._rebuild_overlays()
+        self.set_mode(cmp["mode"])
+
+    def _rebuild_overlays(self):
+        d = self.current.data
+        D.refresh_overlays(d)
+        self.current.overlay_vtk = overlay_images(d)
+        if self.edit is not None and self.edit.d is d:
+            self.edit.vtk = self.current.overlay_vtk["labels"]
+        for axis, r in self.rulers.items():
+            r.set_data(d.missed[axis], d.extra[axis], d.extent[axis])
+        self._refresh_overlay()
+        self._render_all()
+
     # ============================================================== case navigation
     def step_case(self, delta: int):
         if self.cases:
@@ -1332,6 +1634,7 @@ class MainWindow(QMainWindow):
         if not self._confirm_leave():
             self.queue.set_current(self.index)  # the click selected the other row
             return
+        self.end_compare()
         self.edit = None  # undo history belongs to the case being left
         self.index = i
         ref = self.cases[i]
@@ -1794,7 +2097,7 @@ class MainWindow(QMainWindow):
             "↑ / ↓ (Shift: ×5)      slice in the active view\n"
             "N / Shift+N            next / previous finding\n"
             "V / Shift+V            verify case / all cases\n"
-            "Esc                    cancel jobs\n"
+            "Esc                    stop comparing, else cancel jobs\n"
             "Ctrl+R, Ctrl+E         open / export the HTML report\n"
             "1 2 3                  agreement / outlines / labels overlay\n"
             "O, [ ]                 overlay on/off, opacity\n"
@@ -1804,9 +2107,12 @@ class MainWindow(QMainWindow):
             "Ctrl+Shift+A / F       accept / needs fix\n"
             "Ctrl+M, Ctrl+J         comment, next case to review\n\n"
             "Label mode (L switches Label / Review)\n"
-            "A B E F                pointer, brush, eraser, fill\n"
+            "A B E F G              pointer, brush, eraser, fill, grow\n"
             "1 – 9, /               pick a label, find a label\n"
-            "[ ]                    brush size\n"
+            "[ ]                    brush size (grow: tolerance)\n"
+            "D                      3D: ball brush, grow across slices\n"
+            "Shift+I                only intensities in range\n"
+            "I                      fill between painted slices\n"
             "Shift+O                paint over other labels\n"
             "Ctrl+Z, Ctrl+Y         undo, redo\n"
             "Ctrl+S                 save as a new version\n\n"

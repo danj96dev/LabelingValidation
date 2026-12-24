@@ -4,10 +4,10 @@ A native desktop workstation for **verifying medical image segmentations**: step
 labels, compare against a reference (Dice, HD95, NSD, …), and write a self-contained HTML report. It runs fully
 offline. Optionally, it can send jobs to a self-hosted mivt server, and only after you agree.
 
-**Labeling:** paint and correct masks in the app (brush, eraser, fill, undo; [Label a dataset](docs/usage/labeling.md)).
+**Labeling:** paint and correct masks in the app: brush, eraser, fill, fill between slices, region growing, 3D brush, threshold painting, clean-up, undo, and version comparison ([Label a dataset](docs/usage/labeling.md)).
 **Labeling projects** keep every mask as a version and record review decisions (submit, needs fix, accept); see
 [projects and review](docs/usage/projects.md). **DICOM** series open as images, and masks go in and out as DICOM
-SEG; see [DICOM](docs/usage/dicom.md). **In development:** interpolation and region growing, 2D and colour images,
+SEG; see [DICOM](docs/usage/dicom.md). **In development:** 2D and colour images,
 RTSTRUCT, object annotations and model pre-labels. See the [labeling plan](docs/architecture/labeling-plan.md).
 
 > Research and engineering QA only. **Not for diagnostic use.** `mivt` is a working name.

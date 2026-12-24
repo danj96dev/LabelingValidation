@@ -152,7 +152,7 @@ class SliceView(_View):
     strokeStarted = Signal(int, tuple)  # axis, LPS mm (paint tools)
     strokeMoved = Signal(int, tuple)
     strokeEnded = Signal(int)
-    filled = Signal(int, tuple)         # fill tool click
+    filled = Signal(int, tuple)         # click with a click tool (fill, grow)
 
     def __init__(self, axis: int, parent=None):
         super().__init__(parent)
@@ -193,7 +193,7 @@ class SliceView(_View):
         self._position = (0.0, 0.0, 0.0)
         self._has_data = False
         # Label mode: the tool decides what a left drag does; the ring shows the brush.
-        self.tool = "pointer"           # pointer | brush | eraser | fill
+        self.tool = "pointer"           # pointer | brush | eraser | fill | grow
         self._stroking = False
         self._ring_src = vtkRegularPolygonSource()
         self._ring_src.SetNumberOfSides(64)
@@ -370,7 +370,7 @@ class SliceView(_View):
         self._last = ev.position()
         if ev.button() == Qt.MouseButton.LeftButton and self.data is not None:
             p = self._world(ev.position().x(), ev.position().y())
-            if self._paints(ev) and self.tool == "fill":
+            if self._paints(ev) and self.tool in ("fill", "grow"):
                 self.filled.emit(self.axis, p)
                 self._button = None
             elif self._paints(ev):
@@ -506,8 +506,10 @@ class SurfaceView(_View):
 
     def update_surfaces(self, polys: dict[int, vtkPolyData | None], visible: set[int] | None):
         """Replace the surfaces of some labels (None removes one) and keep the camera, unless
-        this is the first surface: then frame it."""
+        this is the first surface: then frame it. A label's first surface re-fits the view to
+        everything, keeping the direction the user looks from."""
         first = not self._actors
+        new = False
         for lab, poly in polys.items():
             old = self._actors.pop(lab, None)
             if old is not None:
@@ -523,10 +525,14 @@ class SurfaceView(_View):
             a.GetProperty().SetSpecular(0.05)
             a.GetProperty().SetDiffuse(0.85)
             a.SetVisibility(visible is None or lab in visible)
+            new |= old is None
             self.renderer.AddActor(a)
             self._actors[lab] = a
         if first and self._actors:
             self.reset_camera()
+        elif new:
+            self.renderer.ResetCamera()
+            self.renderer.GetActiveCamera().Zoom(1.2)
         self.renderer.ResetCameraClippingRange()
 
     def set_visible_labels(self, visible: set[int]):

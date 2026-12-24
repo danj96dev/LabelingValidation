@@ -123,3 +123,27 @@ def dice(a: sitk.Image, b: sitk.Image, label: int = 1) -> float:
     x = sitk.GetArrayViewFromImage(a) == label
     y = sitk.GetArrayViewFromImage(b) == label
     return compare(x, y, a.GetSpacing(), 1.0)["dice"]
+
+
+def label_diff(old: np.ndarray, new: np.ndarray, spacing_xyz) -> list[dict]:
+    """What changed per label between two masks on the same grid (two versions of a case):
+    volume before and after, added and removed volume, and Dice between the two. Labels with
+    no voxels in either mask are left out."""
+    if old.shape != new.shape:
+        raise ValueError(f"masks differ in shape: {old.shape} and {new.shape}")
+    vml = voxel_volume_ml(spacing_xyz)
+    labels = sorted(({int(v) for v in np.unique(old)} | {int(v) for v in np.unique(new)}) - {0})
+    out = []
+    for lab in labels:
+        a, b = old == lab, new == lab
+        n_a, n_b = int(a.sum()), int(b.sum())
+        inter = int(np.logical_and(a, b).sum())
+        out.append({
+            "label": lab,
+            "old_ml": n_a * vml,
+            "new_ml": n_b * vml,
+            "added_ml": (n_b - inter) * vml,
+            "removed_ml": (n_a - inter) * vml,
+            "dice": 2.0 * inter / (n_a + n_b),
+        })
+    return out

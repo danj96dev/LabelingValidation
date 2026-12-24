@@ -126,6 +126,9 @@ again and the history lists both versions:
 
 ![History with two versions](../assets/guide/projects/p07-history.png){ width="340" }
 
+*Compare v0001 with v0002* shows what changed, label by label and in the views:
+[compare versions](labeling.md#8-compare-versions).
+
 Then **Resubmit** (**Ctrl+Enter**).
 
 ## 5. Accept

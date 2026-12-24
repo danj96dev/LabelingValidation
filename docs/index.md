@@ -31,11 +31,12 @@ and [ADR 0003](decisions/0003-labeling-and-general-images.md).
 | L0 | Plan and design direction | done: [plan](architecture/labeling-plan.md#design) |
 | L1 | Projects, versions, review states | done: [projects and review](usage/projects.md), [format](reference/project-format.md) |
 | L2 | Mask editing (3D) | done: [Label a dataset](usage/labeling.md) |
-| L3 | Productive mask tools (interpolation, region growing, 3D brush) | next |
+| L3 | Productive mask tools | done: [Label faster](usage/labeling.md#5-label-faster), [compare versions](usage/labeling.md#8-compare-versions) |
 | L5 | DICOM | in part: [DICOM series and DICOM SEG](usage/dicom.md); series picker, RTSTRUCT and pseudonymised export to come |
 
-Masks are painted in the app's Label mode (brush, eraser, fill, undo) and saved as versions. Faster tools such as
-interpolation between slices come with L3.
+Masks are painted in the app's Label mode and saved as versions: brush, eraser, fill, fill between slices,
+region growing, a 3D brush, threshold painting and label clean-up, with undo. Two versions of a case can be
+compared. General 2D images (L4) and boxes, points and polygons (L6) come next.
 
 ## Where to read next
 

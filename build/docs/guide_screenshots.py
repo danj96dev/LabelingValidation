@@ -45,8 +45,10 @@ class Session:
         self.deadline = 0.0
 
     # --- capture helpers -----------------------------------------------------------------
-    def shot(self, name: str, widget=None, pad: int = 0, height: int | None = None) -> None:
-        """Capture the window from the screen; crop to `widget` if given."""
+    def shot(self, name: str, widget=None, pad: int = 0, height: int | None = None,
+             start=None) -> None:
+        """Capture the window from the screen; crop to `widget` if given, from the top of
+        `start` (a child of it) if given."""
         w = self.win
         w.raise_()
         w.activateWindow()
@@ -57,6 +59,8 @@ class Session:
         if widget is not None:
             top_left = widget.mapTo(w, widget.rect().topLeft())
             r = QRect(top_left, widget.size()).adjusted(-pad, -pad, pad, pad)
+            if start is not None:
+                r.setTop(start.mapTo(w, start.rect().topLeft()).y() - 8)
             if height:
                 r.setHeight(height)
             dpr = pm.devicePixelRatio()
@@ -383,7 +387,7 @@ class LabelSession(Session):
         w.slice_views[AXIAL]._move_ring(pts[10])
         yield
         self.shot("l04-outline", self.cell(AXIAL))
-        self.shot("l04b-rail", w.rail, height=260)
+        self.shot("l04b-rail", w.rail, height=340)
         self.shot("l04c-brush-options", w.label_panel)
         yield
         w.set_tool("fill")
@@ -391,26 +395,79 @@ class LabelSession(Session):
         yield
         self.shot("l05-filled", self.cell(AXIAL))
         yield
+        # a few key slices only, then fill between them
         w.set_tool("brush")
-        for z in zs:
-            if z != mid:
-                self.outline_and_fill(z)
+        keys = sorted({zs[0], zs[len(zs) // 4], zs[3 * len(zs) // 4], zs[-1]} - {mid})
+        for z in keys:
+            self.outline_and_fill(z)
         w.reset_views()
         w.set_position(centre)
+        self.zoom(CORONAL, 45)
+        yield
+        self.shot("l10-key-slices", self.cell(CORONAL))
+        yield
+        w.active_axis = AXIAL
+        w.interpolate()
         self.until(lambda: 1 in w.current.surfaces)
         yield
+        self.zoom(CORONAL, 45)
+        yield
+        self.shot("l11-filled-between", self.cell(CORONAL))
+        yield
+        # the box: one click with Grow, in 3D
+        w._digit(2)
+        w.set_tool("grow")
+        if not w.three_d:
+            w._toggle_three_d()
+        bz, by, bx = (np.array(np.nonzero(self.guide == 2)).mean(axis=1)).round().astype(int)
+        box_centre = d.to_mm((bx, by, bz))
+        w.set_position(box_centre)
+        w._click_tool(AXIAL, box_centre)
+        w.reset_views()
+        w.set_position(centre)
+        self.until(lambda: 2 in w.current.surfaces)
+        yield
         self.shot("l06-painted")
+        self.shot("l12-grow-options", w.label_panel, start=w.label_panel.tool_header)
         sb = w.statusBar()
         self.shot("l07-unsaved", sb, height=sb.height())
+        yield
+        w.set_tool("brush")
+        w.set_position(centre)
+        w.sample_range()
+        yield
+        self.shot("l13-range-options", w.label_panel, start=w.label_panel.tool_header)
+        w._toggle_range()
         yield
         w.save_edits()
         yield
         self.shot("l08-saved", w.review)
         yield
-        QTimer.singleShot(400, lambda: self.note(None, "Sphere outlined on every slice."))
+        QTimer.singleShot(400, lambda: self.note(None, "Sphere and box labelled."))
         w.review_action("submit")
         yield
         self.shot("l09-submitted", w.queue, height=200)
+        yield
+        # a correction: the sphere enlarged on one side with the 3D brush, saved as v0002
+        w._digit(1)
+        w.set_tool("brush")
+        w.label_panel.size_slider.setValue(15)
+        r = np.sqrt(len(xs) / np.pi)
+        edge = d.to_mm((xs.mean() + r, ys.mean(), mid))
+        w._stroke_start(AXIAL, edge)
+        w._stroke_move(AXIAL, d.to_mm((xs.mean() + r, ys.mean() + r / 2, mid)))
+        w._stroke_end(AXIAL)
+        w.save_edits()
+        yield
+        w.set_ui_mode("review")
+        yield
+        w.review.btn_compare.click()
+        w.set_position(edge)
+        yield
+        self.shot("l14-compare")
+        self.shot("l14b-compare-panel", w.review)
+        yield
+        w.end_compare()
         yield
 
 

@@ -70,7 +70,7 @@ Press **F1** in the app for this list.
 | ↑ / ↓ (Shift ×5) | slice in the active view |
 | N / Shift+N | next / previous finding |
 | V / Shift+V | verify case / all cases |
-| Esc | cancel jobs |
+| Esc | stop comparing versions, otherwise cancel jobs |
 | Ctrl+R / Ctrl+E | open / export the HTML report |
 | 1 2 3 | agreement / outlines / labels |
 | O, [ ] | overlay on/off, opacity |
@@ -78,7 +78,7 @@ Press **F1** in the app for this list.
 | T | light / dark theme |
 | L | Label mode (projects only): paint and correct masks, see [Label a dataset](labeling.md#keys-in-label-mode) |
 
-In Label mode the number keys pick labels and **[ ]** change the brush size.
+In Label mode the number keys pick labels and **[ ]** change the brush size (with Grow: the tolerance).
 
 | Mouse | Action |
 |---|---|
