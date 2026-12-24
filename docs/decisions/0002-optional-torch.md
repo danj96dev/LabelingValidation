@@ -31,3 +31,8 @@ hundred MB, a CUDA one several GB, and the build would have to match the user's 
   when that is built (L8). Options 1 and 2 stay possible then.
 - Interactive models (click-to-segment) wait for a concrete model choice by the user; the same runtime will
   run them.
+
+**Licence (added 2026-12-24, after the first packaged build).** The licence gate found that every official
+onnxruntime build has **Eigen (MPL-2.0)** compiled in. The owner accepted it: the MPL is a file-level copyleft,
+Eigen ships unmodified, and the app can still be sold closed source. The obligations (licence text, where
+Eigen's source is) are met by the generated notices. Details: [Licences and selling](../licensing.md).

@@ -66,6 +66,14 @@ def nuitka_args(jobs: int | None) -> list[str]:
         f"--report={OUT / 'compilation-report.xml'}",
         "--include-package=mivt_core",
         "--include-package=mivt_desktop",
+        # pydicom picks its pixel decoders and encoders by module name at runtime
+        "--include-package=pydicom",
+        # ... and imports pydicom.examples on start, which reads its data folder (3 MB)
+        "--include-package-data=pydicom",
+        # highdicom checks SEG attributes against tables of the DICOM standard (22 MB of JSON);
+        # dicognito reads its release notes for its version
+        "--include-package-data=highdicom",
+        "--include-package-data=dicognito",
         *[f"--nofollow-import-to={m}" for m in NOFOLLOW],
         *[f"--include-module={m}" for m in vtk_modules()],
     ]

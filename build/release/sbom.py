@@ -28,7 +28,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "build" / "out"
-LICENSE_FILE = re.compile(r"(^|/)(LICEN[CS]E|COPYING|NOTICE|AUTHORS)[^/]*$", re.I)
+LICENSE_FILE = re.compile(r"(^|/)(LICEN[CS]E|COPYING|NOTICE|AUTHORS|ThirdPartyNotices)[^/]*$",
+                          re.I)
+# Nuitka drops the ABI tag of top-level extension modules (_CharLS.cp312-win_amd64.pyd -> .pyd)
+ABI_TAG = re.compile(r"\.(cpython-\d+|cp\d+|abi3)[^.]*(?=\.(pyd|so)$)", re.I)
 MSVC_RUNTIME = re.compile(r"^(vcruntime|msvcp|concrt|vccorlib)\d.*\.dll$", re.I)
 OWN_FILES = {"mivt", "mivt.exe", "licenses", "build-info.json"}
 
@@ -101,7 +104,8 @@ def pip_component(name: str, version: str, policy: dict) -> Component:
         top = s.split("/", 1)[0]
         if not top.endswith((".dist-info", "..")):
             c.top_level.add(top.lower())
-            c.basenames.add(s.rsplit("/", 1)[-1].lower())
+            base = s.rsplit("/", 1)[-1].lower()
+            c.basenames |= {base, ABI_TAG.sub("", base)}
         if LICENSE_FILE.search(s) and not s.endswith(".py") and Path(s).name not in skip:
             dest = s.split(".dist-info/licenses/", 1)[-1].split(".dist-info/", 1)[-1]
             c.license_files.append((Path(f.locate()), dest))
@@ -207,6 +211,19 @@ bzip2, xz, expat, zlib, mpdecimal). `msvc-runtime` is the Microsoft Visual C++ r
 under the Visual Studio redistributable terms.
 """
 
+EIGEN_NOTICE = """
+## Eigen in ONNX Runtime (MPL-2.0): source code
+
+`onnxruntime` {ort} contains the Eigen C++ library, compiled into `onnxruntime.dll` (Linux:
+`libonnxruntime.so*`), under the Mozilla Public License 2.0; the license text is in
+`onnxruntime/onnxruntime/ThirdPartyNotices.txt`. Eigen is used unmodified, as Microsoft ships
+it. Its source code is available at <https://gitlab.com/libeigen/eigen>; the exact version is
+pinned in
+ONNX Runtime's `cmake/deps.txt` for release {ort}:
+<https://github.com/microsoft/onnxruntime/blob/v{ort}/cmake/deps.txt>. ONNX Runtime's own source:
+<https://github.com/microsoft/onnxruntime>.
+"""
+
 
 def write_notices(lic_dir: Path, comps: list[Component], version: str) -> None:
     if lic_dir.exists():
@@ -222,7 +239,9 @@ def write_notices(lic_dir: Path, comps: list[Component], version: str) -> None:
         declared = c.declared.splitlines()[0][:60] if c.declared else ""
         rows.append(f"| {c.name} | {c.version or '-'} | {c.concluded or '?'} | {declared} |")
     text = NOTICES_HEAD.format(version=version, pyside=pyside) + "\n".join(rows) + "\n"
-    (lic_dir / "THIRD_PARTY_NOTICES.md").write_text(text + NOTICES_TAIL, encoding="utf-8")
+    ort = next((c.version for c in comps if c.name == "onnxruntime"), None)
+    tail = NOTICES_TAIL + (EIGEN_NOTICE.format(ort=ort) if ort else "")
+    (lic_dir / "THIRD_PARTY_NOTICES.md").write_text(text + tail, encoding="utf-8")
 
 
 def project_version() -> str:

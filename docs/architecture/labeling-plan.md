@@ -452,6 +452,58 @@ GPU execution providers.
 - **Click-to-segment is deferred** until the model choice (open question 3) is made: interactive models
   (SAM-style prompts) need a different card and a fast encoder cache.
 
+### L8 goals: team work on a server (written 2026-12-24, for later)
+
+Recorded at the user's request so the next sessions start from a written target. Nothing here is built yet, and
+the milestone waits on open question 2 (do the first customers need it?).
+
+**What exists today.** `mivt-server` (M5) runs verification jobs: one shared bearer token, a content-addressed
+blob store, jobs with progress and cancel, and consent before any upload. Projects are folders. Several people
+can share one through a network drive or git, but nothing stops two of them editing the same case, and the
+author name is whatever each person typed.
+
+**Goals.**
+
+1. **People, not a shared token.** User accounts with their own tokens (revocable, hashed at rest) and roles:
+   *annotator* (labels assigned cases), *reviewer* (accepts or sends back), *lead* (schema, assignment,
+   exports), *admin* (users). The server sets the author of every version and decision from the token; the
+   no-self-review rule is enforced on the server, not only in the app.
+2. **A server-backed project store** behind the same interface as the folder project (`Project`): cases,
+   versions, review log, schema, tags. Saving sends the version with its parent id; if someone else saved in
+   between, the save is refused with a conflict and the app offers to compare and save on top (no silent
+   overwrite). The folder format stays the export and backup format, so a project moves between a folder and a
+   server losslessly.
+3. **Assignment.** A lead assigns cases (or batches) to annotators and reviewers. The queue gains *Mine* and
+   *Unassigned* filters. Opening a case for labeling takes a soft lock that expires, so two people do not paint
+   the same case by accident; a lead can break it.
+4. **Consensus and agreement.** A project can ask for N independent labels per case, hidden from each other
+   until all are in. An agreement report gives per-label Dice / HD95 / object matching between annotators (the
+   existing verification metrics, pair by pair), per case and per annotator. An adjudicator picks or merges
+   (majority vote, optionally STAPLE) into the accepted version; all inputs stay in the history.
+5. **Images on the server.** Either the server reads a data root it is given (the hospital's own storage), or
+   images are uploaded once, content-addressed, after the same consent as today; DICOM series need a multi-file
+   blob format. Pseudonymise before upload is offered and on by default.
+6. **Models on the server.** `segmentation.predict` runs on the server (GPU when there is one) for pre-labels;
+   the model card and version go into the history exactly as locally. Remote pre-labels follow the consent
+   rules; click-to-segment stays local for latency.
+7. **Accountability.** An append-only audit log (who opened, changed, decided, exported what, and when),
+   exports per project, and a documented backup and restore.
+8. **Self-hosted and free to run.** One server process plus a database file (SQLite first; PostgreSQL when
+   needed), a container image and a plain install guide. No hosted service, no paid infrastructure; TLS as in
+   M5.
+
+**Not goals.** Two people painting the same mask at the same time (live collaboration), a hosted SaaS, a web
+labeling client, single sign-on in the first step (OIDC later if customers ask).
+
+**Proposed order**, each a usable step: L8a users, tokens and roles on the existing server; L8b the server
+project store with conflict-safe saves, and folder ↔ server import and export; L8c assignment and locks; L8d
+consensus and the agreement report; L8e images and models on the server (multi-file DICOM upload, server
+pre-labels).
+
+**Questions to settle first.** Whether customers will run a server at all (open question 2); where images live
+(server data root or upload); SQLite or PostgreSQL; which GPUs (open question 3); whether audit and access logs
+must meet a specific standard (for example ISO 27001 or HIPAA practices) for the first customers.
+
 ### Decisions made for DICOM (2026-12-23)
 
 - **Done before L2 at the user's request.** The milestones stay in their order otherwise.
@@ -504,5 +556,5 @@ Update this table at the end of every session.
 | L5 | done | DICOM series as case images (largest by default, *Choose series* and `mivt project series`), DICOM SEG export and import, RTSTRUCT import (`mivt dicom import-rtstruct`, add version), project export as series + SEG, pseudonymised with dicognito (`mivt project export-dicom --pseudonymise`, desktop dialog); [guide](../usage/dicom.md); requirements DCM-1..11. Not done: enhanced multi-frame, RTSTRUCT export, DICOM networking, series to a server (L8) (2026-12-24) |
 | L6 | done | `mivt_core.objects`, `mivt_core.coco`; object tools on the rail (X . P Shift+P), editing with the pointer, OBJECTS and TAGS panel, shared undo, objects in versions and recovery; verification (IoU and distance matching, precision, recall, tag agreement; result schema 3, `[objects]` profile rules), inspector and report tables; `mivt verify --objects`, `mivt project tag`, `export --objects`, `export-coco`, `import-coco`; demo objects; [guide](../usage/objects.md); requirements OBJ-1..7 (2026-12-24) |
 | L7 | done | ADR 0002 decided: ONNX Runtime; `mivt_core.predict` (model cards, sliding window, back onto the case's grid), `segmentation.predict` job (refused remotely), `mivt predict`, `mivt project prelabel`, `mivt demo-data --model`; *Label ▸ Pre-label with model…* in the background with Esc; CSV `prelabel_model`, `prelabel_dice_min`; [guide](../usage/prelabel.md); requirements AST-1..4. Click-to-segment deferred (open question 3) (2026-12-24) |
-| L8 | not started | |
+| L8 | not started | goals written: [L8 goals](#l8-goals-team-work-on-a-server-written-2026-12-24-for-later) (2026-12-24) |
 | L9 | not started | |

@@ -381,11 +381,12 @@ def _cmd_demo(args) -> int:
 
 
 def _cmd_selfcheck(_args) -> int:
-    from mivt_core.worker import run_demo_verification, selfcheck_ok
+    from mivt_core.worker import formats_ok, run_demo_verification, run_format_checks, selfcheck_ok
 
     result = run_demo_verification()
+    result["formats"] = formats = run_format_checks()
     print(json.dumps(result, indent=2))
-    return 0 if selfcheck_ok(result) else 1
+    return 0 if selfcheck_ok(result) and formats_ok(formats) else 1
 
 
 def build_parser() -> argparse.ArgumentParser:

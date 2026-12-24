@@ -13,10 +13,18 @@ allowed = [
 [copyleft]
 pyside6-essentials = "LGPL-3.0-only"
 shiboken6 = "LGPL-3.0-only"
+# onnxruntime.dll contains Eigen (MPL-2.0, file-level copyleft), unmodified. Allowed 2026-12-24 by the
+# owner: MPL-2.0 permits selling the app under our own terms; the notices name Eigen and its source.
+onnxruntime = "MPL-2.0"
 
 # Components whose metadata has no SPDX expression. Each value was read from the component's own
 # license file; re-check it when the component changes license.
 [concluded]
+dicognito = "MIT"                 # LICENSE: MIT
+pydicom = "MIT AND BSD-3-Clause"  # LICENSE: MIT, private dictionaries from GDCM (BSD-3-Clause)
+# LICENSE: MIT (Microsoft); ThirdPartyNotices.txt: Eigen under MPL-2.0, the rest permissive (Mbed TLS
+# is Apache-2.0 OR GPL-2.0-or-later: we take Apache-2.0)
+onnxruntime = "MIT AND MPL-2.0"
 scipy = "BSD-3-Clause"
 simpleitk = "Apache-2.0"
 tzdata = "Apache-2.0"

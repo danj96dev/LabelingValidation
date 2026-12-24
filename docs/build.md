@@ -37,11 +37,17 @@ viewports offscreen to PNG, verifies the synthetic demo case in a **spawned work
 the planted defect and the analytic Dice), and writes `smoke.json`. Exit code 0 means pass.
 
 The same executable is also the CLI: `mivt verify …`, `mivt demo-data …` and `mivt selfcheck` run headless and never
-load Qt (see `build/nuitka/mivt.py`). Run `mivt selfcheck` on every compiled build.
+load Qt (see `build/nuitka/mivt.py`). Run `mivt selfcheck` on every compiled build. Besides the demo
+verification it runs **format checks** (`formats` in its output): a DICOM series written and read back, a DICOM
+SEG round trip, pseudonymisation, 2D images, and the demo model through ONNX Runtime. These cover the libraries
+that load parts of themselves by name at runtime, which Nuitka cannot see.
 
 !!! tip "Why this matters"
     The first M0 build compiled cleanly but failed at runtime: an over-eager `--nofollow-import-to=*.testing`
-    removed `numpy.testing`, which SciPy imports. Only the smoke test caught it.
+    removed `numpy.testing`, which SciPy imports. Only the smoke test caught it. The same happened with DICOM
+    (2026-12-24): pydicom picks its pixel decoders by module name, so the build left them out, and every DICOM
+    command failed with `No module named 'pydicom.pixels.decoders.gdcm'`. `build.py` now includes all of
+    pydicom, and the format checks catch it.
 
 ## Clean-system testing
 
@@ -114,13 +120,15 @@ must match it (a test checks). The build stamps it into the Windows file propert
 dependency tree), and checks each component against `build/release/license-policy.toml`:
 
 - permissive licenses (MIT, BSD, Apache-2.0, …) are allowed for any component;
-- weak copyleft (LGPL-3.0) is allowed only for the components named there: Qt, PySide6 and Shiboken6;
+- weak copyleft is allowed only for the components named there: LGPL-3.0 for Qt, PySide6 and Shiboken6, and
+  MPL-2.0 for onnxruntime (the Eigen library compiled into it);
 - a component without an SPDX expression needs an entry under `[concluded]`, read from its license file;
 - every top-level file in `app.dist` must belong to a component, so nothing unaccounted ships.
 
 It writes `build/out/sbom.cdx.json` (CycloneDX 1.6, which also serves as the SOUP list) and
 `app.dist/licenses/`: `THIRD_PARTY_NOTICES.md` with the LGPL relinking note, each component's license
-files, and a copy of the SBOM. Run it alone with `uv run python build/release/sbom.py`.
+files, and a copy of the SBOM. Run it alone with `uv run python build/release/sbom.py`. What each licence asks,
+and why mivt can still be sold closed source: [Licences and selling](licensing.md).
 
 !!! warning "Before external distribution"
     The relinking note keeps Qt replaceable (no onefile, no static linking). PySide6's small Python

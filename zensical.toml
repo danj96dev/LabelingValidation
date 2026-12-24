@@ -32,6 +32,7 @@ nav = [
       "architecture/labeling-plan.md",
   ] },
   { "Build & release" = "build.md" },
+  { "Licences and selling" = "licensing.md" },
   { "Decisions" = [
       "decisions/index.md",
       "decisions/0001-native-stack.md",
