@@ -11,6 +11,7 @@ my-project/
     <case-id>/
       history.jsonl          one line per version
       v0001.seg.nii.gz       the mask of each version (v0001.seg.png for 2D image files)
+      v0001.objects.json     boxes, points, polygons, polylines and case tags, when the version has any
       v0002.seg.nii.gz
       recovery.npz           unsaved edits from Label mode, only while there are some
   reviews.jsonl              decisions and comments for all cases
@@ -43,6 +44,10 @@ color = "#D96FA6"                     # optional: reserved, not used yet (see be
 [labels.2]
 name = "lesion"
 required = false
+
+[tags.quality]                        # optional: tags (see below)
+values = ["good", "blurry", "artifact"]
+scope = "case"
 ```
 
 | Key | Default | Meaning |
@@ -56,6 +61,11 @@ required = false
 | `labels.<value>.group` | none | group in the label list |
 | `labels.<value>.color` | palette | `#RRGGBB`. Stored but not used yet: the app draws every label in its colour-blind-safe palette |
 | `labels.<value>.required` | `true` | whether every case must contain the label |
+| `tags.<name>.values` | | the values the tag may take |
+| `tags.<name>.scope` | `"case"` | `case`: one value per case. `object`: one value per object |
+
+Tag names use letters, digits, `_` and `-`. `mivt project tag` defines a tag or replaces its values
+([Boxes, points and tags](../usage/objects.md#tags)).
 
 `mivt project init` fills `labels` from the profile. *Label ▸ Add label…* in the app appends a label with the next
 free value (values already painted in a case are skipped) and rewrites the file. Label values run from 1 to 199.
@@ -66,7 +76,8 @@ One JSON object per line, appended when a version is saved:
 
 ```json
 {"id": "v0002", "parent": "v0001", "author": "annotator", "time": "2026-12-23T14:21:05+00:00",
- "tool": "external", "sha256": "6a24649c…", "file": "v0002.seg.nii.gz", "note": "moved the sphere"}
+ "tool": "external", "sha256": "6a24649c…", "file": "v0002.seg.nii.gz", "note": "moved the sphere",
+ "objects": "v0002.objects.json"}
 ```
 
 | Field | Meaning |
@@ -79,6 +90,15 @@ One JSON object per line, appended when a version is saved:
 | `sha256` | hash of the mask file. A changed file no longer matches |
 | `file` | the mask, next to the log |
 | `note` | free text |
+| `objects` | the objects file, or `null`. A version saved without new objects keeps its parent's file name: files are never overwritten, so sharing one is safe |
+
+`tool` is `import:coco` for objects imported from COCO. A version that changes only objects copies the
+mask of the version before it (the same `sha256`); a case's first objects without a mask get an empty mask on the
+case's grid.
+
+**`vNNNN.objects.json`** holds the version's objects and case tags, one object per line
+(format in [Boxes, points and tags](../usage/objects.md#files)). Object labels must be in the label schema and
+tags defined in `mivt-project.toml`, or the save is refused.
 
 Version files are never overwritten. A DICOM SEG added as a version is converted to NIfTI on the case's series
 first (`tool` is then `dicom-seg`). The mask must be on the case's grid: the same size, spacing, origin and
@@ -91,7 +111,9 @@ NumPy `.npz` file with two entries:
 
 - `meta`: JSON with `base` (the version the edits start from, or `prediction` or `empty`), `shape` of the
   display volume, the edited box (`lo`, `hi`) and `time`;
-- `block`: the label values inside that box.
+- `block`: the label values inside that box (empty when only objects changed).
+
+When objects or tags changed, `meta` also holds them (`objects`), and restoring puts them back.
 
 Applying the block to the base rebuilds the edited mask exactly. Saving or discarding the edits deletes the file.
 If the base is no longer the latest version, the app does not apply the edits. It renames the file to

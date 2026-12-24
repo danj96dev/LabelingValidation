@@ -1,10 +1,12 @@
 """Record the short animated clips of the usage guides (animated WebP, no new dependency).
 
-Usage:  uv run python build/docs/guide_clips.py [verify|paint|grow|compare|review|images|all]
+Usage:  uv run python build/docs/guide_clips.py
+            [verify|paint|grow|compare|review|images|objects|chest-ct|all]
 
-Each clip drives the real desktop app through one workflow on synthetic data, the way a person
-would: the pointer glides to what it clicks, strokes are painted point by point, and each key
-press is shown as a caption at the bottom. Frames are drawn offscreen (`guide_screenshots.capture`),
+Each clip drives the real desktop app through one workflow on synthetic data (chest-ct: on a
+real public chest CT, see guide_screenshots.py), the way a person would: the pointer glides to
+what it clicks, strokes are painted point by point, and each key press is shown as a caption
+at the bottom. Frames are drawn offscreen (`guide_screenshots.capture`),
 never read from the screen, so other windows cannot appear in a clip. Output:
 docs/assets/guide/clips/*.webp.
 
@@ -22,10 +24,17 @@ from pathlib import Path
 import numpy as np
 from guide_screenshots import (
     AXIAL,
+    CHEST_CT,
     CORONAL,
+    LEFT_LUNG,
+    RIGHT_LUNG,
+    TRACHEA,
     Session,
     capture,
+    carina_index,
+    seed_chest_ct,
     seed_images_project,
+    seed_objects_project,
     seed_project,
 )
 from PIL import Image, ImageDraw, ImageFont
@@ -222,6 +231,30 @@ class ClipSession(Session):
             yield step_ms
         w._stroke_end(axis)
         yield 200
+
+    def drag_mm(self, axis: int, a_mm, b_mm, steps: int = 12, step_ms: int = 45):
+        """Press at `a_mm`, drag to `b_mm`, release: an object tool or the pointer."""
+        view = self.win.slice_views[axis]
+        yield from self.glide(self.at_mm(axis, a_mm), 500)
+        self.rec.click_ring()
+        view.objPressed.emit(axis, tuple(a_mm))
+        a, b = np.array(a_mm, float), np.array(b_mm, float)
+        for t in np.linspace(0, 1, steps + 1)[1:]:
+            p = tuple(a + (b - a) * t)
+            q = self.at_mm(axis, p)
+            self.rec.jump((q.x(), q.y()))
+            view.objDragged.emit(axis, p)
+            yield step_ms
+        view.objReleased.emit(axis, tuple(b))
+        yield 300
+
+    def tap_mm(self, axis: int, p_mm, ms: int = 450):
+        """One click of an object tool (a point, a polygon corner)."""
+        yield from self.glide(self.at_mm(axis, p_mm), ms)
+        self.rec.click_ring()
+        self.win.slice_views[axis].objPressed.emit(axis, tuple(p_mm))
+        self.win.slice_views[axis].objReleased.emit(axis, tuple(p_mm))
+        yield 250
 
     def click_mm(self, axis: int, p_mm, ms: int = 600):
         yield from self.glide(self.at_mm(axis, p_mm), ms)
@@ -440,6 +473,118 @@ class ImagesClip(ClipSession):
         yield from self.press("Ctrl+S", "save: v0002.seg.png", w.save_edits, wait=1500)
 
 
+class ObjectsClip(ClipSession):
+    """objects.md: a box around a lesion, its grade and the case's quality, a polygon around
+    it, then Ctrl+S saves the objects as a version."""
+
+    name = "c07-objects"
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("skin_001"))
+        yield
+        w.go_to(next(i for i, c in enumerate(w.cases) if c.id == "skin_002"))
+        self.until(self.case_shown("skin_002"))
+        yield
+        w.set_ui_mode("label")
+        d = w.current.data
+        for o in list(d.objects.objects):  # an empty case: everything is drawn in the clip
+            w.objects.select(o.id, jump=False)
+            w.objects.delete_selected()
+        w.save_edits()
+        yield
+        ys, xs = np.nonzero(d.reference[0] == 4)
+        row = next(i for i, r in enumerate(w.label_panel.rows) if r.value == 4)
+        self.rec.start()
+        yield 800
+        yield from self.press(str(row + 1), "label: lesion", lambda: w._digit(row + 1), wait=500)
+        yield from self.press("X", "Box", lambda: w.set_tool("box"), wait=500)
+        a = d.to_mm((xs.min(), ys.min(), 0))
+        b = d.to_mm((xs.max(), ys.max(), 0))
+        yield from self.drag_mm(AXIAL, a, b)
+        yield 700
+        yield from self.press("A", "Pointer", lambda: w.set_tool("pointer"), wait=400)
+        cb = w.objects_panel.combos[("object", "grade")]
+        yield from self.glide(self.at(cb), 600)
+        self.rec.click_ring()
+        yield from self.press("", "grade: 2", lambda: cb.setCurrentText("2"), wait=700)
+        cb = w.objects_panel.combos[("case", "quality")]
+        yield from self.glide(self.at(cb), 500)
+        self.rec.click_ring()
+        yield from self.press("", "quality: good", lambda: cb.setCurrentText("good"), wait=700)
+        yield from self.press("P", "Polygon", lambda: w.set_tool("polygon"), wait=500)
+        cx, cy = xs.mean(), ys.mean()
+        rx, ry = (xs.max() - xs.min()) / 2 * 0.95, (ys.max() - ys.min()) / 2 * 0.95
+        for t in np.linspace(0, 2 * np.pi, 11)[:-1]:
+            yield from self.tap_mm(AXIAL, d.to_mm((cx + rx * np.cos(t), cy + ry * np.sin(t), 0)),
+                                   ms=280)
+        yield from self.press("Enter", "close the polygon", w.objects.finish, wait=900)
+        yield from self.press("Ctrl+S", "save: v0003 with 2 objects", w.save_edits, wait=1500)
+
+
+class ChestCtClip(ClipSession):
+    """chest-ct.md: lung window, airway and lungs with Grow in 3D, the carina as a point,
+    save."""
+
+    name = "c08-chest-ct"
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("nlst_001"))
+        yield
+        d = w.current.data
+        trachea = d.to_mm(TRACHEA)
+        w.set_position(trachea)
+        self.rec.start()
+        yield 800
+        yield from self.press("Shift+W", "lung window", lambda: w.set_wl_preset("Lung"),
+                              wait=1100)
+        yield from self.press("L", "Label mode", lambda: w.set_ui_mode("label"), wait=800)
+        yield from self.press("3", "label: airway", lambda: w._digit(3), wait=600)
+        yield from self.press("G", "Grow", lambda: w.set_tool("grow"), wait=500)
+        yield from self.press("D", "in 3D, across slices",
+                              lambda: None if w.three_d else w._toggle_three_d(), wait=600)
+        yield from self.glide(self.at(w.label_panel.tol_slider), 600)
+        w.label_panel.tol_slider.setValue(4)
+        yield 500
+        yield from self.click_mm(AXIAL, trachea, ms=800)
+        self.until(lambda: 3 in w.current.surfaces)
+        yield
+        w.label_panel.tol_slider.setValue(7)
+        for key, name, idx in (("1", "right lung", RIGHT_LUNG), ("2", "left lung", LEFT_LUNG)):
+            p = d.to_mm(idx)
+            yield from self.press(key, f"label: {name}", lambda k=int(key): w._digit(k),
+                                  wait=500)
+            w.set_position(p)
+            yield 300
+            yield from self.click_mm(AXIAL, p, ms=700)
+            self.until(lambda k=int(key): k in w.current.surfaces)
+            yield
+        w.active_axis = AXIAL
+        for key, name, value in (("1", "right lung", 1), ("2", "left lung", 2)):
+            yield from self.press(key, f"label: {name}", lambda v=value: w._digit(v), wait=500)
+            yield from self.press("Shift+H", "fill holes (vessels), slice by slice",
+                                  lambda: w._active_op("fill_holes"), wait=900)
+        yield from self.glide(self.at(w.surface), 800)
+        yield 1500
+        cx, cy, cz = carina_index(d.prediction == 3)
+        carina = d.to_mm((cx, cy, cz))
+        yield from self.press("4", "label: carina", lambda: w._digit(4), wait=500)
+        yield from self.press(".", "Point", lambda: w.set_tool("point"), wait=500)
+        w.set_position(carina)
+        self.zoom(CORONAL, 60)
+        yield 500
+        yield from self.tap_mm(CORONAL, carina, ms=900)
+        yield 900
+        yield from self.press("Ctrl+S", "save as a new version", w.save_edits, wait=1200)
+        yield from self.glide(self.at(w.review), 700)
+        yield 1500
+
+
 def seed_compare_project(root: Path):
     """Two cases whose predictions are imported as v0001."""
     from mivt_core.project import Project
@@ -508,6 +653,10 @@ def run(kind: str) -> int:
         s = CompareClip(app, win, seed_compare_project(root))
     elif kind == "review":
         s = ReviewClip(app, win, seed_project(root))
+    elif kind == "objects":
+        s = ObjectsClip(app, win, seed_objects_project(root))
+    elif kind == "chest-ct":
+        s = ChestCtClip(app, win, seed_chest_ct(root))
     else:
         s = ImagesClip(app, win, seed_images_project(root))
     QTimer.singleShot(800, s.tick)
@@ -516,8 +665,14 @@ def run(kind: str) -> int:
 
 def main() -> int:
     kind = sys.argv[1] if len(sys.argv) > 1 else "all"
-    kinds = (["verify", "paint", "grow", "compare", "review", "images"] if kind == "all"
+    kinds = (["verify", "paint", "grow", "compare", "review", "images", "objects"]
+             if kind == "all"
              else [kind])
+    if kind == "all" and CHEST_CT.is_dir():
+        kinds.append("chest-ct")
+    if "chest-ct" in kinds and not CHEST_CT.is_dir():
+        print(f"chest-ct: {CHEST_CT.relative_to(ROOT)} not found, skipped", file=sys.stderr)
+        kinds.remove("chest-ct")
     return max(run(k) for k in kinds)
 
 

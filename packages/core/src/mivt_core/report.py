@@ -218,6 +218,38 @@ def render_html(result: VerificationResult | dict, *, include_snapshots: bool = 
             f"{cell('nsd', c.nsd if c else None)}"
             f"{cell('components', lr.prediction.components, '{:d}')}</tr>")
 
+    objects_html = ""
+    if r.objects or r.tags:
+        obad = {(f.label, f.check.split(".")[-1]) for f in r.findings
+                if f.severity == "error" and f.check.startswith("objects.")}
+
+        def ocell(o, metric, value, fmt="{:.3f}"):
+            bad = " bad" if (o.label, metric) in obad else ""
+            return f'<td class="num{bad}">{_f(value, fmt)}</td>'
+
+        orows = "".join(
+            f"<tr><td>{o.label}</td><td>{_e(o.name)}</td><td>{o.kind}</td>"
+            f'<td class="num">{o.n_pred}</td><td class="num">{_f(o.n_ref, "{:d}")}</td>'
+            f'<td class="num">{_f(o.matched, "{:d}")}</td>'
+            f"{ocell(o, 'precision', o.precision)}{ocell(o, 'recall', o.recall)}"
+            f"{ocell(o, 'iou', o.mean_iou)}"
+            f'<td class="num">{_f(o.mean_distance, "{:.2f}")}</td></tr>' for o in r.objects)
+        trows = "".join(
+            f"<tr><td>{_e(t.name)}</td><td>{t.scope}</td>"
+            + (f"<td>{_e(t.prediction or '–')}</td><td>{_e(t.reference or '–')}</td>"
+               if t.scope == "case" else
+               f'<td colspan="2">{t.agree} of {t.total} matched objects agree</td>')
+            + "</tr>" for t in r.tags)
+        objects_html = (
+            "<h2>Objects</h2>"
+            + (f'<table><tr><th>#</th><th>Label</th><th>Kind</th><th class="num">Pred</th>'
+               f'<th class="num">Ref</th><th class="num">Matched</th>'
+               f'<th class="num">Precision</th><th class="num">Recall</th>'
+               f'<th class="num">Mean IoU</th><th class="num">Mean dist {lu}</th></tr>'
+               f"{orows}</table>" if r.objects else "")
+            + (f"<h3>Tags</h3><table><tr><th>Tag</th><th>Scope</th><th>Prediction</th>"
+               f"<th>Reference</th></tr>{trows}</table>" if r.tags else ""))
+
     findings = "".join(
         f'<tr><td class="mono">F{i}</td><td class="sev-{f.severity}">{f.severity}</td>'
         f'<td>{_e(f.message)}<div class="muted mono">{_e(f.check)}</div></td>'
@@ -268,6 +300,7 @@ def render_html(result: VerificationResult | dict, *, include_snapshots: bool = 
 <table><tr><th>#</th><th>Label</th><th class="num">Pred {su}</th><th class="num">Ref {su}</th>
 <th class="num">Dice</th><th class="num">HD95 {lu}</th><th class="num">ASSD {lu}</th>
 <th class="num">NSD</th><th class="num">Parts</th></tr>{"".join(rows)}</table>
+{objects_html}
 
 <h2>Findings</h2>
 <table><tr><th></th><th>Severity</th><th>Finding</th><th>Location ({loc_unit})</th></tr>

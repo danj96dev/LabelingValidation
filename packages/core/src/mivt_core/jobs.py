@@ -155,7 +155,9 @@ def _verify_case(req: JobRequest, ctx: Context) -> dict:
     profile = load_profile(path.get("profile"))
     ctx.log(f"profile {profile.name} ({profile.sha256()[:12]})")
     result = verify_case(path["prediction"], image=path.get("image"),
-                         reference=path.get("reference"), profile=profile)
+                         reference=path.get("reference"), profile=profile,
+                         prediction_objects=path.get("prediction_objects"),
+                         reference_objects=path.get("reference_objects"))
     result.provenance.provider = ctx.provider
     ctx.progress(1.0, f"verdict {result.verdict}")
     return json.loads(result.model_dump_json())
@@ -180,6 +182,10 @@ VERIFY = register(Operation(
             "image": InputSpec(required=False, description="image the mask belongs to"),
             "reference": InputSpec(required=False, description="reference label mask"),
             "profile": InputSpec(required=False, description="verification profile (TOML)"),
+            "prediction_objects": InputSpec(required=False, description="boxes, points, "
+                                            "polygons and tags to verify (.objects.json)"),
+            "reference_objects": InputSpec(required=False, description="reference objects "
+                                           "(.objects.json)"),
         },
         implementation="mivt_core.verify.verify_case",
     ),
@@ -198,10 +204,13 @@ register(Operation(
 ))
 
 
-def verify_request(prediction, *, image=None, reference=None, profile=None) -> JobRequest:
+def verify_request(prediction, *, image=None, reference=None, profile=None,
+                   prediction_objects=None, reference_objects=None) -> JobRequest:
     """Convenience: the JobRequest for verification.verify_case from plain paths."""
     inputs = {"prediction": DataRef(path=str(prediction))}
-    for key, val in (("image", image), ("reference", reference), ("profile", profile)):
+    for key, val in (("image", image), ("reference", reference), ("profile", profile),
+                     ("prediction_objects", prediction_objects),
+                     ("reference_objects", reference_objects)):
         if val is not None:
             inputs[key] = DataRef(path=str(val))
     return JobRequest(operation=VERIFY.descriptor.id, operation_version=VERIFY.descriptor.version,

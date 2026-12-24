@@ -34,16 +34,21 @@ and [ADR 0003](decisions/0003-labeling-and-general-images.md).
 | L3 | Productive mask tools | done: [Label faster](usage/labeling.md#5-label-faster), [compare versions](usage/labeling.md#8-compare-versions) |
 | L4 | General 2D images | done: [2D images](usage/images-2d.md): PNG, JPEG, TIFF, BMP and single DICOM images, colour, results in pixels without a pixel spacing |
 | L5 | DICOM | in part: [DICOM series and DICOM SEG](usage/dicom.md); series picker, RTSTRUCT and pseudonymised export to come |
+| L6 | Objects and tags | done: [Boxes, points and tags](usage/objects.md): boxes, points, polygons, polylines, tags, their verification, COCO and CSV |
 
 Masks are painted in the app's Label mode and saved as versions: brush, eraser, fill, fill between slices,
 region growing, a 3D brush, threshold painting and label clean-up, with undo. Two versions of a case can be
 compared. 2D images (radiographs, photos) open, verify and label in one large view, in pixels when they have no
-pixel spacing. Boxes, points and polygons (L6) come next.
+pixel spacing. Boxes, points, polygons, polylines and tags are drawn in the same mode, verified against reference
+objects and exchanged as COCO.
 
 ## Where to read next
 
 - [Getting started](getting-started.md): set up, run, test.
 - [A review session, step by step](usage/walkthrough.md): how the app is used in practice, with screenshots.
+- [Label a dataset](usage/labeling.md): the tools of Label mode, step by step.
+- [Worked example: a chest CT](usage/chest-ct.md): lungs, airway and a landmark on a real public scan.
+- [Boxes, points and tags](usage/objects.md): object annotations, their verification, COCO.
 - [Labeling projects and review](usage/projects.md): versions, submit / needs fix / accept, CSV export.
 - [DICOM](usage/dicom.md): DICOM series as images, DICOM SEG export and import.
 - [Verify a segmentation](usage/verify.md): the CLI, with a runnable demo.

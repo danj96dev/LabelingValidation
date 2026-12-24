@@ -3,6 +3,7 @@ No widgets here; MainWindow drives it and redraws.
 
 The label array being edited is `CaseData.prediction` (display space, z, y, x). The labels
 overlay shares memory with its VTK image, so a change shows after `Modified()` and a render.
+Objects and case tags (`CaseData.objects`) are edited here too, in the same undo history.
 """
 
 from __future__ import annotations
@@ -11,12 +12,35 @@ import io
 import json
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from mivt_core import labelops as L
+from mivt_core.objects import ObjectSet
 from mivt_desktop import data as D
+
+
+@dataclass
+class ObjChange:
+    """An object edit in the undo history: the whole set before and after (sets are small).
+    The session applies it; the label array is untouched."""
+
+    before: ObjectSet
+    after: ObjectSet
+    what: str = ""
+    voxels: int = 0
+
+    @property
+    def nbytes(self) -> int:
+        return 4096
+
+    def undo(self, labels) -> None:
+        pass
+
+    def redo(self, labels) -> None:
+        pass
 
 
 class EditSession:
@@ -34,6 +58,31 @@ class EditSession:
         self._stroke: list[L.Change] = []
         self.counts = self._count()
         self.touched: set[int] = set()    # labels whose 3D surface is stale
+        self.objects_dirty = False        # objects or case tags changed since the base
+
+    # ------------------------------------------------------------ objects
+    @property
+    def objects(self) -> ObjectSet:
+        return self.d.objects
+
+    def obj_change(self, after: ObjectSet, what: str = "") -> ObjChange | None:
+        """Replace the objects with `after` as one undoable step."""
+        before = self.d.objects
+        if after == before:
+            return None
+        c = ObjChange(before, after, what)
+        self.d.objects = after
+        self.history.push(c)
+        self.edits += 1
+        self.objects_dirty = self.dirty = True
+        return c
+
+    def _apply(self, c, undo: bool) -> None:
+        if isinstance(c, ObjChange):
+            self.d.objects = c.before if undo else c.after
+            self.objects_dirty = self.dirty = True
+        else:
+            self.show(L.Change(c.box, c.after, c.before) if undo else c)
 
     # ------------------------------------------------------------ applying changes
     def _count(self) -> dict[int, int]:
@@ -87,37 +136,45 @@ class EditSession:
             self.edits += 1
         return change
 
-    def undo(self) -> L.Change | None:
+    def undo(self) -> L.Change | ObjChange | None:
         c = self.history.undo(self.d.prediction)
         if c is not None:
-            self.show(L.Change(c.box, c.after, c.before))
+            self._apply(c, undo=True)
             self.edits += 1
         return c
 
-    def redo(self) -> L.Change | None:
+    def redo(self) -> L.Change | ObjChange | None:
         c = self.history.redo(self.d.prediction)
         if c is not None:
-            self.show(c)
+            self._apply(c, undo=False)
             self.edits += 1
         return c
+
+    @property
+    def mask_dirty(self) -> bool:
+        return self._box is not None
 
     # ------------------------------------------------------------ saving and recovery
     def saved(self, base: str) -> None:
         """The current mask is now stored as `base`: no unsaved changes, no recovery."""
         self.base = base
         self.dirty = False
+        self.objects_dirty = False
         self.edits = 0
         self._box = None
         self.discard_recovery()
 
     def write_recovery(self) -> bool:
         """The edited box since base, enough to rebuild the mask from base exactly."""
-        if self.recovery is None or not self.dirty or self._box is None:
+        if self.recovery is None or not self.dirty or (self._box is None
+                                                        and not self.objects_dirty):
             return False
-        lo, hi = self._box
+        lo, hi = self._box if self._box is not None else ([0, 0, 0], [0, 0, 0])
         box = tuple(slice(a, b) for a, b in zip(lo, hi, strict=True))
         meta = {"base": self.base, "shape": list(self.d.prediction.shape), "lo": lo, "hi": hi,
                 "time": time.time()}
+        if self.objects_dirty:
+            meta["objects"] = self.d.objects.model_dump(mode="json")
         buf = io.BytesIO()
         np.savez_compressed(buf, block=self.d.prediction[box], meta=np.array(json.dumps(meta)))
         self.recovery.parent.mkdir(parents=True, exist_ok=True)
@@ -140,11 +197,22 @@ def read_recovery(path: Path) -> tuple[dict, np.ndarray] | None:
         return None
 
 
-def restore(session: EditSession, meta: dict, block: np.ndarray) -> L.Change | None:
-    """Put recovered edits back as one undoable change."""
+def restore(session: EditSession, meta: dict, block: np.ndarray
+            ) -> L.Change | ObjChange | None:
+    """Put recovered edits back: the mask block as one undoable change, the objects (when
+    they were edited) as another. Returns the last change made."""
     if list(session.d.prediction.shape) != list(meta["shape"]):
         return None
-    box = tuple(slice(a, b) for a, b in zip(meta["lo"], meta["hi"], strict=True))
-    before = session.d.prediction[box].copy()
-    session.d.prediction[box] = block
-    return session.single(L.Change(box, before, block.copy()))
+    out = None
+    if block.size:
+        box = tuple(slice(a, b) for a, b in zip(meta["lo"], meta["hi"], strict=True))
+        before = session.d.prediction[box].copy()
+        session.d.prediction[box] = block
+        out = session.single(L.Change(box, before, block.copy()))
+    if "objects" in meta:
+        try:
+            objs = ObjectSet.model_validate(meta["objects"])
+        except ValueError:
+            return out
+        out = session.obj_change(objs, "Restored") or out
+    return out

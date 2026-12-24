@@ -263,6 +263,100 @@ decisions, is in `.impeccable/surfaces/label-mode.md`, and the chosen sketch is 
 - **Not done in L4:** multi-frame images (cine, video) with a frame strip, and TIFF resolution as spacing. Both
   wait for a customer dataset. Whole-slide pathology stays in L9.
 
+### L6 design (2026-12-24)
+
+Written before building, so the work can span sessions. Changes found while building are noted under the
+decisions afterwards.
+
+**Model** (`mivt_core.objects`). An object has an `id`, a `kind` (`box`, `point`, `polygon`, `polyline`), a
+`label` from the schema, its `points` in LPS mm, an optional plane `axis` and `tags`.
+
+- **Coordinates are physical (LPS mm), like finding locations.** They do not depend on how the image is stored,
+  and the desktop shows everything in LPS. For a 2D image without spacing, mm are pixels, so a PNG's objects are
+  in pixel coordinates.
+- **Box:** two opposite corners, axis-aligned. A box drawn in a slice view is flat in that view's axis
+  (`axis` set). For IoU it is one voxel thick, so 2D and 3D boxes use the same code.
+- **Point:** one position, a landmark.
+- **Polygon and polyline:** vertices in one slice plane (`axis` and the slice position shared by every vertex).
+  A polygon is closed.
+- **Tags** are defined in the project: `[tags.<name>] values = [...]`, with `scope = "case"` or `"object"`. A
+  case's tags and every object's tags are stored with the version.
+
+**Store.** A version may carry an object file next to its mask: `v0003.objects.json`, with `{schema_version,
+objects, tags}`. `Version.objects` names it. Saving from the app writes both. A version that only changes
+objects copies the mask unchanged. Importing objects for a case with no mask writes an empty mask on the image
+grid, so every version still has a mask.
+
+**Verification.** A case may hold `prediction.objects.json` and `reference.objects.json` (mivt format). In a
+project, compare two versions. Per label and kind:
+
+| Kind | Matching | Reported |
+|---|---|---|
+| box, polygon | greedy, highest IoU first, IoU ≥ `objects.match_iou` (default 0.5); polygon IoU by rasterising in its plane | predicted, reference, matched, precision, recall, mean IoU |
+| point | greedy, nearest first, within `objects.point_tolerance_mm` (or `_px`) | the same, plus mean and max distance |
+| polyline | not matched in L6: counts only | predicted and reference counts |
+| tags | case tags: equal or not; object tags: compared on matched objects | agreement |
+
+Each unmatched reference object is an `objects.missed` error and each unmatched prediction an `objects.extra`
+error, with its location for the jump. Profile limits: `objects.precision_min`, `objects.recall_min`,
+`objects.iou_min`. Tag disagreement is a `tags.mismatch` error. Result schema 3 adds `objects` and `tags`.
+
+**Exchange.**
+
+- **COCO** (2D images only): export boxes (`bbox`), polygons (`segmentation`) and points (`keypoints`, one per
+  annotation), with label schema → categories and pixel coordinates (COCO's top-left pixel corner is 0,0). Import
+  maps `file_name` to cases and category names to labels (new names are added to the schema). Each case gets one
+  version, made with `import:coco`. RLE masks are skipped with a warning.
+- **CSV:** one row per object (case, version, id, kind, label, bounding box, points as JSON, tags). The review
+  CSV gains one column per case tag.
+
+**Desktop.** Object tools join the rail in their own group, below the mask tools: Box (X), Point (.),
+Polygon (P) and Polyline (Shift+P), as in the design brief. The pointer tool selects an object: drag it to move
+it, drag a handle to reshape it, Delete removes it, and a number key while it is selected changes its label. An
+OBJECTS list in the Label panel lists the case's objects (click to jump), and a TAGS section holds the case tags
+and the selected object's tags. Object edits share the undo history with mask edits and are saved in the same
+version. Review mode shows the objects read-only. Version comparison counts added, removed and changed objects.
+
+### Decisions made while building L6 (2026-12-24)
+
+- **Box edges are pixel edges.** A box covers every pixel from the one pressed to the one released, inclusive, so
+  a one-click box is one pixel and COCO `bbox` widths are whole pixels. Points snap to pixel centres, polygon
+  vertices do not.
+- **Missed and extra severity.** Without `precision_min` / `recall_min` every object must match, so each missed or
+  extra object is an error. Setting the limit makes single misses warnings and the limit decides the verdict.
+- **A flat box is one voxel thick** for IoU, so boxes drawn in a slice of a volume compare sensibly.
+- **Greedy matching**, best score first, as in common detection benchmarks; documented as not optimal for crowded
+  objects.
+- **One undo history.** Object changes are history entries next to mask changes (`ObjChange`); saving an
+  objects-only change makes a version that shares the parent's mask bytes.
+- **COCO import appends** to a case's latest objects instead of replacing them, so importing a second file (other
+  categories) does not drop the first.
+- **Objects in the demo.** The 2D demo has a box around each heart and lesion and a landmark per lung, with
+  disagreements on three cases, so object verification shows up without setup. `import_predictions` brings
+  prediction objects into a project.
+- **Version comparison** shows object counts (`objects 3 → 4`), not a per-object diff.
+- **File format:** one object per line, so diffs of a version's objects stay readable.
+
+**Not in L6:** 3D boxes drawn across views, polygon fill into the mask (the mask's fill tool covers closed
+outlines), polyline metrics, COCO RLE and keypoint skeletons.
+
+### Lessons from a real chest CT (2026-12-24)
+
+The [worked example](../usage/chest-ct.md) runs the tools on a public NLST screening CT instead of synthetic
+data. It brought out three things, fixed the same day:
+
+- **CT windows.** The default window spans the whole intensity range, which makes lungs unreadable.
+  *View ▸ CT window* (Shift+W, or a click on the W/L readout) offers lung, soft tissue, bone and brain, for
+  images in Hounsfield units (air at about −1000). Requirement UI-4.
+- **Fill holes.** Grow leaves vessels out of a lung. *Fill holes* (Shift+H) adds what a label encloses in each
+  slice of the active view, following the paint rule. Slice by slice, because in 3D vessels connect to the
+  hilum and enclose nothing. Requirement EDT-16.
+- **Volume formatting.** Organ volumes above 1000 mL were cut off in the inspector's fixed-width column.
+  Sizes now drop decimals as they grow (0.52, 26.9, 1454 mL).
+
+The recipe that works on real anatomy, documented in the guide: label the barrier first (the airway), then grow
+what shares its intensity (the lungs); the paint rule stops growth at the barrier.
+
 ### Decisions made for DICOM (2026-12-23)
 
 - **Done before L2 at the user's request.** The milestones stay in their order otherwise.
@@ -311,7 +405,7 @@ Update this table at the end of every session.
 | L3 | done | fill between slices (I), Grow (G, 2D/3D, tolerance), 3D ball brush (D), intensity range for brush/eraser/fill (Shift+I, Sample), keep largest piece, remove small pieces, merge, clear; version comparison in the app (CHANGES, agreement overlay) and `mivt project compare`; [guide](../usage/labeling.md#5-label-faster); requirements EDT-10..15 (2026-12-23) |
 | L4 | done | 2D images: PNG, JPEG, TIFF, BMP and single DICOM images; flat image folders with `masks/`; colour display; one large view; pixel units (result schema 2, metric spec 2, `*_px` limits); 0/255 masks; PNG versions; `mivt demo-data --2d`; [guide](../usage/images-2d.md); requirements IMG-1..7. Multi-frame images not done (2026-12-24) |
 | L5 | in part | done 2026-12-23: DICOM series as case images (largest series when several), DICOM SEG export and import (desktop, CLI, projects), `mivt dicom`, [guide](../usage/dicom.md); requirements DCM-1..8. Open: series picker in the app, RTSTRUCT import, pseudonymised export, enhanced multi-frame images, sending series to a server |
-| L6 | not started | |
+| L6 | done | `mivt_core.objects`, `mivt_core.coco`; object tools on the rail (X . P Shift+P), editing with the pointer, OBJECTS and TAGS panel, shared undo, objects in versions and recovery; verification (IoU and distance matching, precision, recall, tag agreement; result schema 3, `[objects]` profile rules), inspector and report tables; `mivt verify --objects`, `mivt project tag`, `export --objects`, `export-coco`, `import-coco`; demo objects; [guide](../usage/objects.md); requirements OBJ-1..7 (2026-12-24) |
 | L7 | not started | |
 | L8 | not started | |
 | L9 | not started | |

@@ -78,6 +78,7 @@ Press **F1** in the app for this list.
 | 1 2 3 | agreement / outlines / labels |
 | O, [ ] | overlay on/off, opacity |
 | C, R, W | crosshair, reset views, reset window/level |
+| Shift+W | next CT window: lung, soft tissue, bone, brain (also *View ▸ CT window* or a click on the W/L readout; CT images only) |
 | T | light / dark theme |
 | L | Label mode (projects only): paint and correct masks, see [Label a dataset](labeling.md#keys-in-label-mode) |
 | Ctrl+Enter, Ctrl+Shift+A, Ctrl+Shift+F, Ctrl+M | submit, accept, needs fix, comment (projects, see [review](projects.md#keys)) |

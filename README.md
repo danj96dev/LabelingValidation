@@ -9,7 +9,9 @@ offline. Optionally, it can send jobs to a self-hosted mivt server, and only aft
 [projects and review](docs/usage/projects.md). **DICOM** series open as images, and masks go in and out as DICOM
 SEG; see [DICOM](docs/usage/dicom.md). **2D images** (PNG, JPEG, TIFF, X-rays, colour photos) open in one view,
 with sizes and distances in pixels when there is no pixel spacing; see [2D images](docs/usage/images-2d.md).
-**In development:** RTSTRUCT, object annotations and model pre-labels. See the [labeling plan](docs/architecture/labeling-plan.md).
+**Objects and tags:** boxes, points, polygons and polylines, case and object tags, verified against reference objects
+and exchanged as COCO; see [Boxes, points and tags](docs/usage/objects.md).
+**In development:** RTSTRUCT and model pre-labels. See the [labeling plan](docs/architecture/labeling-plan.md).
 
 > Research and engineering QA only. **Not for diagnostic use.** `mivt` is a working name.
 
@@ -26,7 +28,8 @@ uv run mivt verify demo/mivt-demo/case_002/prediction.nii.gz \
 Stack: Python 3.12, PySide6 + VTK (desktop), SimpleITK/NumPy/SciPy (core), FastAPI (server), Nuitka standalone
 builds. Docs: `uv run --group docs zensical serve`, or read `docs/` directly, starting with
 [docs/index.md](docs/index.md). For how the app is used day to day, see
-[the walkthrough](docs/usage/walkthrough.md).
+[the walkthrough](docs/usage/walkthrough.md); for labeling a real scan, the
+[chest CT example](docs/usage/chest-ct.md).
 
 | Package | Role |
 |---|---|

@@ -12,6 +12,7 @@ px, never mm (see `CaseData.info`).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import SimpleITK as sitk
@@ -20,6 +21,7 @@ from scipy import ndimage
 from mivt_core import dataset as _ds
 from mivt_core.io import ImageInfo, as_scalar, as_volume, image_info, read_image, read_mask
 from mivt_core.metrics import boundary
+from mivt_core.objects import ObjectSet, read_objects
 
 # Overlay codes in the uint8 display volume. 1..199 are label ids.
 CODE_MISSED_STRIPE = 201   # reference-only voxel on a hatch stripe
@@ -34,7 +36,7 @@ discover = _ds.discover
 
 
 def image_source(ref: CaseRef) -> str:
-    """"DICOM CT Â· arterial Â· 101 images", "NIfTI", or "" when there is no image. Never shows
+    """"DICOM CT · arterial · 101 images", "NIfTI", or "" when there is no image. Never shows
     patient identifiers."""
     if ref.image is None:
         return ""
@@ -44,7 +46,7 @@ def image_source(ref: CaseRef) -> str:
         series = list_series(ref.image)
         if not series:
             return "DICOM (no image series)"
-        more = f" Â· {len(series) - 1} more series not shown" if len(series) > 1 else ""
+        more = f" · {len(series) - 1} more series not shown" if len(series) > 1 else ""
         return f"DICOM {series[0].summary}{more}"
     if ref.image.name.lower().endswith((".nii", ".nii.gz")):
         return "NIfTI"
@@ -76,6 +78,8 @@ class CaseData:
     info: ImageInfo = ImageInfo()      # 2D or 3D, colour, units
     rgb: np.ndarray | None = None      # z, y, x, 3 uint8 for colour images (display only)
     note: str = ""                     # how the mask was read, when worth saying
+    objects: ObjectSet = field(default_factory=ObjectSet)  # boxes, points, ... and case tags
+    ref_objects: ObjectSet | None = None                   # reference objects, Review mode
     overlays: dict[str, np.ndarray] = field(default_factory=dict)  # mode -> uint8 code volume
     # Overview ruler data per axis (0=x sagittal, 1=y coronal, 2=z axial): per-slice counts.
     missed: dict[int, np.ndarray] = field(default_factory=dict)
@@ -215,6 +219,14 @@ def load_case(ref: CaseRef) -> CaseData:
                     source_grid=(raw.GetSize(), raw.GetSpacing(), raw.GetOrigin(),
                                  raw.GetDirection()),
                     info=info, rgb=rgb, note=note)
+    for path, key in ((ref.prediction_objects, "objects"), (ref.reference_objects,
+                                                           "ref_objects")):
+        if path is not None and Path(path).is_file():
+            try:
+                setattr(data, key, read_objects(path))
+            except (OSError, ValueError) as exc:
+                data.note = "; ".join(x for x in (data.note, f"{Path(path).name} not read: "
+                                                  f"{str(exc).splitlines()[0]}") if x)
     _build_overlays(data)
     return data
 

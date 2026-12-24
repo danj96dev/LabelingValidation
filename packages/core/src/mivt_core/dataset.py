@@ -50,8 +50,11 @@ class CaseRef:
     image: Path | None
     prediction: Path | None
     reference: Path | None
+    prediction_objects: Path | None = None  # boxes, points, ... (`*.objects.json`)
+    reference_objects: Path | None = None
 
 
+OBJECTS_EXT = ".objects.json"
 DICOM_DIRS = (*NAMES["image"], "dicom", "series")
 
 
@@ -80,8 +83,12 @@ def case_in(folder: Path, need_prediction: bool = True) -> CaseRef | None:
         found["image"] = dcm
     if "prediction" not in found and (need_prediction or "image" not in found):
         return None
+    objs = {role: next((folder / f"{n}{OBJECTS_EXT}" for n in NAMES[role]
+                        if (folder / f"{n}{OBJECTS_EXT}").is_file()), None)
+            for role in ("prediction", "reference")}
     return CaseRef(id=folder.name, folder=folder, image=found.get("image"),
-                   prediction=found.get("prediction"), reference=found.get("reference"))
+                   prediction=found.get("prediction"), reference=found.get("reference"),
+                   prediction_objects=objs["prediction"], reference_objects=objs["reference"])
 
 
 def flat_cases(root: Path, need_prediction: bool = True) -> list[CaseRef]:
@@ -94,13 +101,17 @@ def flat_cases(root: Path, need_prediction: bool = True) -> list[CaseRef]:
         return []
     subs = {p.name.lower(): p for p in root.iterdir() if p.is_dir()}
 
-    def masks(role: str) -> dict[str, Path]:
+    def masks(role: str, objects: bool = False) -> dict[str, Path]:
         folder = next((subs[n] for n in FLAT_DIRS[role] if n in subs), None)
         if folder is None:
             return {}
+        if objects:
+            return {p.name[: -len(OBJECTS_EXT)]: p for p in sorted(folder.iterdir())
+                    if p.is_file() and p.name.lower().endswith(OBJECTS_EXT)}
         return {stem(p): p for p in sorted(folder.iterdir()) if p.is_file() and is_mask_file(p)}
 
     preds, refs = masks("prediction"), masks("reference")
+    pobj, robj = masks("prediction", True), masks("reference", True)
     stems = [stem(p) for p in images]
     out = []
     for img, key in zip(images, stems, strict=True):
@@ -110,7 +121,8 @@ def flat_cases(root: Path, need_prediction: bool = True) -> list[CaseRef]:
         # The id is the file name without its extension, unless two files share that.
         cid = img.name if stems.count(key) > 1 else img.name[: -len(img.suffix)]
         out.append(CaseRef(id=cid, folder=root, image=img, prediction=pred,
-                           reference=refs.get(key)))
+                           reference=refs.get(key), prediction_objects=pobj.get(key),
+                           reference_objects=robj.get(key)))
     return out
 
 

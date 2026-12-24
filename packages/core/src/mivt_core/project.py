@@ -8,6 +8,8 @@ A project is a folder that mivt owns. It points at a data folder and never write
         history.jsonl          # one line per saved version
         v0001.seg.nii.gz       # the mask of each version; never overwritten (.seg.png
                                # for 2D images)
+        v0001.objects.json     # boxes, points, polygons, polylines and case tags, when the
+                               # version has any (see mivt_core.objects)
       reviews.jsonl            # submit / accept / needs fix / reopen / comment, append-only
 
 Saving creates a new version file and appends one line to the case's history. Review
@@ -21,6 +23,7 @@ import csv
 import getpass
 import json
 import os
+import re
 import shutil
 import tomllib
 from dataclasses import dataclass, field
@@ -29,13 +32,15 @@ from pathlib import Path
 from typing import Literal
 
 import SimpleITK as sitk
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from mivt_core.dataset import CaseRef, discover
-from mivt_core.io import grid_difference, image_grid, sha256_file
+from mivt_core.io import grid_difference, image_grid, is_2d_file, read_image, sha256_file
+from mivt_core.objects import ObjectSet, TagDef, read_objects, write_objects
 
 PROJECT_FILE = "mivt-project.toml"
 PROJECT_SCHEMA_VERSION = "1"
+TAG_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 State = Literal["unlabeled", "in_progress", "submitted", "needs_fix", "accepted"]
 STATES: tuple[State, ...] = ("unlabeled", "in_progress", "submitted", "needs_fix", "accepted")
@@ -71,6 +76,15 @@ class ProjectConfig(_Model):
     profile: str | None = None
     review: ReviewPolicy = ReviewPolicy()
     labels: dict[int, LabelDef] = Field(default_factory=dict)
+    tags: dict[str, TagDef] = Field(default_factory=dict)
+
+    @field_validator("tags")
+    @classmethod
+    def _tag_names(cls, v):
+        for name in v:
+            if not TAG_NAME.fullmatch(name):
+                raise ValueError(f"tag name {name!r}: use letters, digits, _ and -")
+        return v
 
 
 class Version(_Model):
@@ -82,6 +96,8 @@ class Version(_Model):
     sha256: str
     file: str
     note: str = ""
+    objects: str | None = Field(None, description="objects file; a version saved without "
+                                "objects shares its parent's (files are never overwritten)")
 
 
 class ReviewEvent(_Model):
@@ -185,6 +201,10 @@ def dump_config(cfg: ProjectConfig) -> str:
             lines.append(f"color = {_toml_str(lab.color)}")
         if not lab.required:
             lines.append("required = false")
+    for name, tag in cfg.tags.items():
+        values = ", ".join(_toml_str(v) for v in tag.values)
+        lines += ["", f"[tags.{name}]", f"values = [{values}]",
+                  f"scope = {_toml_str(tag.scope)}"]
     return "\n".join(lines) + "\n"
 
 
@@ -291,8 +311,12 @@ class Project:
         (a pre-label), else nothing (the case is still to be labelled)."""
         c = self.case(case_id)
         pred = self.version_path(case_id) if c.versions else c.ref.prediction
+        objs = c.ref.prediction_objects
+        if c.versions:
+            objs = (self.case_dir(case_id) / c.latest.objects) if c.latest.objects else None
         return CaseRef(id=c.id, folder=c.ref.folder, image=c.ref.image, prediction=pred,
-                       reference=c.ref.reference)
+                       reference=c.ref.reference, prediction_objects=objs,
+                       reference_objects=c.ref.reference_objects)
 
     def counts(self) -> dict[str, int]:
         out = dict.fromkeys(STATES, 0)
@@ -317,13 +341,28 @@ class Project:
         if value in self.config.labels:
             raise ProjectError(f"label value {value} is taken")
         labels = {**self.config.labels, value: LabelDef(name=name, group=group, color=color)}
-        cfg = self.config.model_copy(update={"labels": labels})
+        self._write_config(self.config.model_copy(update={"labels": labels}))
+        return value
+
+    def set_tag(self, name: str, values: list[str], scope: str = "case") -> None:
+        """Define a tag (or replace its values). Values already used on cases stay in their
+        files; a value no longer listed is reported by verification, not deleted."""
+        values = [v.strip() for v in values if v.strip()]
+        try:
+            tag = TagDef(values=list(dict.fromkeys(values)), scope=scope)
+            cfg = ProjectConfig.model_validate(
+                {**self.config.model_dump(), "tags": {**self.config.tags, name: tag}})
+        except ValidationError as exc:
+            msg = exc.errors()[0]["msg"].removeprefix("Value error, ")
+            raise ProjectError(f"tag {name!r}: {msg}") from exc
+        self._write_config(cfg)
+
+    def _write_config(self, cfg: ProjectConfig) -> None:
         path = self.folder / PROJECT_FILE
         tmp = path.with_name(path.name + ".part")
         tmp.write_text(dump_config(cfg), encoding="utf-8", newline="\n")
         os.replace(tmp, path)
         self.config = cfg
-        return value
 
     def recovery_path(self, case_id: str) -> Path:
         """Unsaved edits of a case, written by the desktop while you work (see labelops)."""
@@ -331,21 +370,24 @@ class Project:
 
     # ---------------------------------------------------------------- versions
     def save_version(self, case_id: str, mask: str | Path, author: str, tool: str,
-                     note: str = "") -> Version:
-        """Copy `mask` in as the case's next version. Nothing is overwritten; a mask on a
-        different grid from the case is refused."""
+                     note: str = "", objects: ObjectSet | None = None) -> Version:
+        """Copy `mask` in as the case's next version, with `objects` when given (else the
+        version keeps its parent's objects). Nothing is overwritten; a mask on a different
+        grid from the case is refused."""
         c = self.case(case_id)
+        if objects is not None:  # before anything is written
+            self._check_objects(objects)
         mask = Path(mask)
         name = mask.name.lower()
         if name.endswith(".dcm"):  # DICOM SEG: convert onto the case's series first
-            return self._save_seg(c, mask, author, tool, note)
+            return self._save_seg(c, mask, author, tool, note, objects)
         if name.endswith((".tif", ".tiff", ".bmp")):  # 2D masks are kept as PNG
             import tempfile
 
             with tempfile.TemporaryDirectory() as tmp:
                 png = Path(tmp) / "mask.png"
                 sitk.WriteImage(sitk.ReadImage(str(mask)), str(png))
-                return self.save_version(case_id, png, author, tool, note)
+                return self.save_version(case_id, png, author, tool, note, objects)
         if not name.endswith((".nii.gz", ".nii", ".png")):
             raise ProjectError("versions are NIfTI masks (.nii.gz or .nii), PNG masks of 2D "
                                "images (.png) or DICOM SEG (.dcm)")
@@ -367,15 +409,64 @@ class Project:
         tmp = target.with_name(target.name + ".part")
         shutil.copyfile(mask, tmp)
         os.replace(tmp, target)
+        obj_file = c.latest.objects if c.latest else None
+        if objects is not None:
+            obj_file = write_objects(objects, d / f"{vid}.objects.json").name
         v = Version(id=vid, parent=c.latest.id if c.latest else None, author=author,
                     time=now(), tool=tool, sha256=sha256_file(target), file=target.name,
-                    note=note)
+                    note=note, objects=obj_file)
         _append(d / "history.jsonl", v)
         c.versions.append(v)
         return v
 
+    def objects(self, case_id: str, version_id: str | None = None) -> ObjectSet:
+        """The objects and case tags of the latest (or given) version; empty when none."""
+        c = self.case(case_id)
+        v = c.latest if version_id is None else next(
+            (v for v in c.versions if v.id == version_id), None)
+        if v is None or v.objects is None:
+            return ObjectSet()
+        return read_objects(self.case_dir(case_id) / v.objects)
+
+    def save_objects(self, case_id: str, objects: ObjectSet, author: str, tool: str,
+                     note: str = "") -> Version:
+        """A new version that changes only the objects: the mask is copied from the latest
+        version, or an empty mask on the case grid when there is none yet."""
+        import tempfile
+
+        c = self.case(case_id)
+        if c.latest is not None:
+            return self.save_version(case_id, self.version_path(case_id), author, tool, note,
+                                     objects)
+        if c.ref.image is None:
+            raise ProjectError(f"{case_id}: no image to put objects on")
+        img = read_image(c.ref.image)
+        empty = sitk.Image(img.GetSize(), sitk.sitkUInt8)
+        empty.CopyInformation(img)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / ("empty.png" if is_2d_file(c.ref.image) else "empty.nii.gz")
+            sitk.WriteImage(empty, str(out), useCompression=out.suffix == ".gz")
+            return self.save_version(case_id, out, author, tool, note, objects)
+
+    def _check_objects(self, objs: ObjectSet) -> None:
+        """Labels must be in the schema (when it has any) and tags defined with the value."""
+        labels = self.config.labels
+        for o in objs.objects:
+            if labels and o.label not in labels:
+                raise ProjectError(f"object {o.id}: label {o.label} is not in the schema")
+            self._check_tags(o.tags, "object", f"object {o.id}")
+        self._check_tags(objs.tags, "case", "case")
+
+    def _check_tags(self, tags: dict[str, str], scope: str, what: str) -> None:
+        for name, value in tags.items():
+            t = self.config.tags.get(name)
+            if t is None or t.scope != scope:
+                raise ProjectError(f"{what}: no {scope} tag {name!r} in the project")
+            if value not in t.values:
+                raise ProjectError(f"{what}: {value!r} is not a value of tag {name!r}")
+
     def _save_seg(self, c: ProjectCase, seg: Path, author: str, tool: str,
-                  note: str) -> Version:
+                  note: str, objects: ObjectSet | None = None) -> Version:
         import tempfile
 
         from mivt_core.dicom import read_seg
@@ -390,7 +481,7 @@ class Project:
             nii = Path(tmp) / "seg.nii.gz"
             sitk.WriteImage(img, str(nii), useCompression=True)
             return self.save_version(c.id, nii, author, tool,
-                                     note or f"from DICOM SEG {seg.name}")
+                                     note or f"from DICOM SEG {seg.name}", objects)
 
     def export_seg(self, case_id: str, out: str | Path, version_id: str | None = None,
                    creator: str = "") -> Path:
@@ -408,15 +499,43 @@ class Project:
             raise ProjectError(str(exc)) from exc
 
     def import_predictions(self, author: str) -> list[str]:
-        """Make each case's source prediction its first version (a starting point to
-        correct). Cases that already have versions are left alone."""
+        """Make each case's source prediction (and its objects, when it has some) its first
+        version: a starting point to correct. Cases that already have versions are left
+        alone. Object labels and tags the project does not define are dropped, with a
+        warning in `self.warnings`."""
         done = []
         for c in self.cases:
             if not c.versions and c.ref.prediction is not None:
+                objs = None
+                if c.ref.prediction_objects is not None:
+                    objs = self._fit_objects(c.id, read_objects(c.ref.prediction_objects))
                 self.save_version(c.id, c.ref.prediction, author, "import:prediction",
-                                  note=f"from {c.ref.prediction.name}")
+                                  note=f"from {c.ref.prediction.name}", objects=objs)
                 done.append(c.id)
         return done
+
+    def _fit_objects(self, case_id: str, objs: ObjectSet) -> ObjectSet:
+        labels, tags = self.config.labels, self.config.tags
+        keep, dropped = [], 0
+        for o in objs.objects:
+            if labels and o.label not in labels:
+                dropped += 1
+                continue
+            ok = {k: v for k, v in o.tags.items() if k in tags and tags[k].scope == "object"
+                  and v in tags[k].values}
+            dropped_tags = len(o.tags) - len(ok)
+            if dropped_tags:
+                self.warnings.append(f"{case_id}: object {o.id}: {dropped_tags} tag(s) not "
+                                     "defined in the project, dropped")
+            keep.append(o.model_copy(update={"tags": ok}))
+        if dropped:
+            self.warnings.append(f"{case_id}: {dropped} object(s) with labels not in the "
+                                 "schema, dropped")
+        ctags = {k: v for k, v in objs.tags.items() if k in tags and tags[k].scope == "case"
+                 and v in tags[k].values}
+        if len(ctags) != len(objs.tags):
+            self.warnings.append(f"{case_id}: case tags not defined in the project, dropped")
+        return ObjectSet(objects=keep, tags=ctags)
 
     # ---------------------------------------------------------------- review
     def _event(self, c: ProjectCase, kind: EventKind, author: str, text: str,
@@ -474,17 +593,22 @@ class Project:
                    "last_note")
 
     def export_csv(self, out: str | Path) -> Path:
+        """One row per case; then one column per case tag (`tag:<name>`) and the number of
+        objects of the latest version."""
         out = Path(out)
+        case_tags = [n for n, t in self.config.tags.items() if t.scope == "case"]
         with open(out, "w", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
-            w.writerow(self.CSV_COLUMNS)
+            w.writerow([*self.CSV_COLUMNS, "objects", *(f"tag:{n}" for n in case_tags)])
             for c in self.cases:
                 v, d, note = c.latest, c.last_decision, c.last_note
+                objs = self.objects(c.id) if v and v.objects else ObjectSet()
                 w.writerow([c.id, c.state, len(c.versions), v.id if v else "",
                             v.author if v else "", v.time if v else "",
                             d.kind if d else "", d.author if d else "", d.time if d else "",
                             sum(e.kind == "comment" for e in c.events),
-                            note.text if note else ""])
+                            note.text if note else "", len(objs.objects),
+                            *(objs.tags.get(n, "") for n in case_tags)])
         return out
 
 

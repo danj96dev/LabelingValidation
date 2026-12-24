@@ -361,6 +361,28 @@ class Inspector(QWidget):
         lay.addWidget(self.labels)
         lay.addWidget(_rule())
 
+        # boxes, points, polygons: matched against the reference objects (when verified)
+        self.objects_box = QWidget()
+        ol = QVBoxLayout(self.objects_box)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.setSpacing(0)
+        ol.addWidget(header("Objects"))
+        self.objects = _Table(["Label", "Kind", "Match", "Prec", "Recall", "Fit"],
+                              right=(2, 3, 4, 5))
+        oh = self.objects.horizontalHeader()
+        oh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col, w in ((1, 52), (2, 58), (3, 42), (4, 46), (5, 52)):
+            oh.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            self.objects.setColumnWidth(col, w)
+        self.objects.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.objects.horizontalHeaderItem(5).setToolTip(
+            "Boxes and polygons: mean IoU of the matches. Points: mean distance of the "
+            "matches.")
+        ol.addWidget(self.objects)
+        ol.addWidget(_rule())
+        self.objects_box.setVisible(False)
+        lay.addWidget(self.objects_box)
+
         lay.addWidget(header("Findings"))
         self.findings = _Table(["", "Sev", "Finding"])
         fh = self.findings.horizontalHeader()
@@ -385,6 +407,39 @@ class Inspector(QWidget):
     def set_tokens(self, t):
         self.t = t
         self.sev_delegate.t = t
+
+    # --- objects ------------------------------------------------------------------------------
+    def set_objects(self, rows: list[dict], length_unit: str = "mm"):
+        """One row per label and kind: the result's `objects` entries, or counts only
+        (`n_pred`) before verification. Hidden when the case has no objects."""
+        self.objects.setRowCount(len(rows))
+        right = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight
+
+        def num(v, fmt="{:.2f}"):
+            return "–" if v is None else fmt.format(v)
+
+        for r, o in enumerate(rows):
+            it = self.objects.item_at(r, 0, o["name"])
+            it.setData(Qt.ItemDataRole.DecorationRole, _swatch(o["label"]))
+            self.objects.item_at(r, 1, o["kind"])
+            matched = (f"{o['matched']}/{o['n_ref']}" if o.get("n_ref") is not None
+                       and o.get("matched") is not None else str(o["n_pred"]))
+            self.objects.item_at(r, 2, matched, mono=True, align=right).setToolTip(
+                f"{o['n_pred']} predicted, {o.get('n_ref', '–')} in the reference")
+            self.objects.item_at(r, 3, num(o.get("precision")), mono=True, align=right)
+            self.objects.item_at(r, 4, num(o.get("recall")), mono=True, align=right)
+            iou = o.get("mean_iou")
+            dist = o.get("mean_distance")
+            last = num(iou) if iou is not None else num(dist, "{:.1f}")
+            cell = self.objects.item_at(r, 5, last, mono=True, align=right)
+            if iou is None and dist is not None:
+                cell.setToolTip(f"mean distance, {length_unit}")
+            for col, key in ((3, "precision"), (4, "recall")):
+                v = o.get(key)
+                if v is not None and v < 1:
+                    self.objects.item(r, col).setForeground(QColor(self.t.red))
+        self.objects.setFixedHeight(28 + 26 * max(len(rows), 1))
+        self.objects_box.setVisible(bool(rows))
 
     # --- labels -------------------------------------------------------------------------------
     def set_labels(self, labels: list[int], names: dict[int, str], stats: dict[int, dict],

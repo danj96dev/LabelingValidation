@@ -58,7 +58,7 @@ forbidden_modules = ["PySide6", "fastapi", "uvicorn", "mivt_desktop", "mivt_serv
 [[tool.importlinter.contracts]]
 name = "algorithms do not know where they run"
 type = "forbidden"
-source_modules = ["mivt_core.verify", "mivt_core.metrics", "mivt_core.geometry", "mivt_core.io", "mivt_core.labelops"]
+source_modules = ["mivt_core.verify", "mivt_core.metrics", "mivt_core.geometry", "mivt_core.io", "mivt_core.labelops", "mivt_core.objects"]
 forbidden_modules = ["mivt_core.providers", "mivt_core.jobs", "mivt_core.remote"]
 
 [[tool.importlinter.contracts]]

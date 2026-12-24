@@ -18,8 +18,11 @@ microscope snapshots. They open, verify and label like volumes, with three diffe
     - case folders and flat folders of images (below).
 
     Not yet supported: multi-frame images (cine, video), very large slides (whole-slide pathology), and TIFF
-    resolution tags as pixel spacing. Boxes, points and polygons come with milestone L6 of the
-    [labeling plan](../architecture/labeling-plan.md).
+    resolution tags as pixel spacing.
+
+    Boxes, points, polygons and tags, with COCO export and import, are described in
+    [Boxes, points and tags](objects.md). The demo data has some: a box around each heart and lesion and a
+    landmark at the top of each lung, drawn over the images below.
 
 The screenshots use synthetic images: chest-like radiographs and skin photos. You can make the same data:
 

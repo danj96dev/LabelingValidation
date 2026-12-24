@@ -22,6 +22,8 @@ class Job:
     image: str | None
     reference: str | None
     profile: str | None
+    prediction_objects: str | None = None
+    reference_objects: str | None = None
 
 
 class VerifyService(QObject):
@@ -68,7 +70,8 @@ class VerifyService(QObject):
             if j.case_id in running_cases:
                 continue
             req = verify_request(j.prediction, image=j.image, reference=j.reference,
-                                 profile=j.profile)
+                                 profile=j.profile, prediction_objects=j.prediction_objects,
+                                 reference_objects=j.reference_objects)
             try:
                 job_id = self.provider.submit(req, transfer=transfer)
             except (ConnectionError, PermissionError, RuntimeError, ValueError) as exc:

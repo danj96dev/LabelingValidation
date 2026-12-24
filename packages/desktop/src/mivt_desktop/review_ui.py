@@ -254,8 +254,9 @@ class ReviewPanel(QWidget):
             self.compareRequested.emit(self._versions[r])
 
     def show_compare(self, old: str, new: str, rows: list[tuple[str, str, dict]],
-                     unit: str = "mL"):
-        """rows: (label name, colour, label_diff entry in `unit`)."""
+                     unit: str = "mL", objects: tuple[int, int] | None = None):
+        """rows: (label name, colour, label_diff entry in `unit`). `objects`: how many
+        objects each version has, when either has any."""
         f = lambda v: theme.fmt_size(v, unit)  # noqa: E731
         self.compare_pair.setText(f"{old} → {new}")
         self.compare_table.setRowCount(len(rows))
@@ -275,7 +276,8 @@ class ReviewPanel(QWidget):
         self.compare_note.setText(
             ("No label changed" if not changed else
              f"{changed} label{'s' * (changed != 1)} changed")
-            + f" · {unit} · amber = added in {new}, red = removed")
+            + f" · {unit} · amber = added in {new}, red = removed"
+            + (f" · objects {objects[0]} → {objects[1]}" if objects else ""))
         self.compare_note.setToolTip(
             f"In the views, amber hatching marks voxels added in {new} and red hatching voxels "
             f"removed since {old}. The strip beside each view marks the slices that changed.")

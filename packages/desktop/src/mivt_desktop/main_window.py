@@ -40,11 +40,13 @@ from mivt_desktop import data as D
 from mivt_desktop import editing, theme
 from mivt_desktop.jobs import Job, VerifyService
 from mivt_desktop.label_ui import LabelPanel, LabelRow, ToolRail
+from mivt_desktop.objects_ui import ObjectEditor, ObjectsPanel
 from mivt_desktop.panels import CaseQueue, Inspector
 from mivt_desktop.remote_ui import Location, LocationDialog, ask_transfer
 from mivt_desktop.review_ui import NoteDialog, ReviewPanel
 from mivt_desktop.ruler import OverviewRuler
 from mivt_desktop.viewers import (
+    AXIS_NAMES,
     SliceView,
     SurfaceView,
     build_label_surface,
@@ -54,6 +56,9 @@ from mivt_desktop.viewers import (
 )
 
 MODES = ("agreement", "outlines", "labels")
+# CT display windows (width, level) in Hounsfield units, as on most CT consoles
+WL_PRESETS = (("Lung", 1500.0, -600.0), ("Soft tissue", 400.0, 40.0), ("Bone", 1800.0, 400.0),
+              ("Brain", 80.0, 40.0))
 CACHE_SIZE = 4
 AUTOSAVE_MS = 4000      # recovery file this long after the last edit
 SURFACE_MS = 700        # 3D surfaces rebuild this long after the last edit
@@ -145,6 +150,7 @@ class MainWindow(QMainWindow):
         self.position = (0.0, 0.0, 0.0)
         self.window_level: tuple[float, float] | None = None
         self._wl_kind: tuple | None = None      # (colour, dims) the window was set for
+        self._ct = False                        # the current image is in Hounsfield units
         self.mode = "agreement"
         self.overlay_on = True
         self.opacity = 0.45
@@ -185,6 +191,7 @@ class MainWindow(QMainWindow):
         self._surface_timer.setSingleShot(True)
         self._surface_timer.setInterval(SURFACE_MS)
         self._surface_timer.timeout.connect(self._rebuild_surfaces)
+        self.objects = ObjectEditor(self)
         self._build_ui()
         self._build_actions()
         self._set_enabled(False)
@@ -237,9 +244,20 @@ class MainWindow(QMainWindow):
         self.label_panel.toleranceChanged.connect(self._tolerance_changed)
         self.label_panel.sampleRequested.connect(self.sample_range)
         self.label_panel.opRequested.connect(self.label_op)
+        self.objects_panel = ObjectsPanel(self.t)
+        self.objects_panel.selectRequested.connect(self.objects.select)
+        self.objects_panel.tagChanged.connect(
+            lambda scope, name, value: self.objects.set_tag(scope, name, value or None))
+        self.objects.changed.connect(self._refresh_objects_panel)
+        label_page = QWidget()
+        lp = QVBoxLayout(label_page)
+        lp.setContentsMargins(0, 0, 0, 0)
+        lp.setSpacing(0)
+        lp.addWidget(self.label_panel, 1)
+        lp.addWidget(self.objects_panel)
         self.right_stack = QStackedWidget()
         self.right_stack.addWidget(self.inspector)
-        self.right_stack.addWidget(self.label_panel)
+        self.right_stack.addWidget(label_page)
         # the stack may shrink (its tables scroll), so REVIEW, HISTORY and CHANGES keep room
         self.right_stack.setMinimumHeight(240)
         rv.addWidget(self.right_stack, 1)
@@ -376,7 +394,11 @@ class MainWindow(QMainWindow):
         self.wl_label = QLabel("")
         self.wl_label.setFont(theme.mono_font(9))
         self.wl_label.setObjectName("Muted")
-        self.wl_label.setToolTip("Window / level. Right-drag in a slice view to adjust.")
+        self.wl_label.setToolTip("Window / level. Right-drag in a slice view to adjust, "
+                                 "click for CT windows (Shift+W cycles them).")
+        self.wl_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.wl_label.mousePressEvent = lambda e: self.wl_menu.popup(
+            self.wl_label.mapToGlobal(self.wl_label.rect().bottomLeft()))
         h.addWidget(self.wl_label)
         h.addSpacing(8)
         self.btn_verify = QPushButton("Verify")
@@ -470,6 +492,12 @@ class MainWindow(QMainWindow):
             view.strokeMoved.connect(self._stroke_move)
             view.strokeEnded.connect(self._stroke_end)
             view.filled.connect(self._click_tool)
+            view.objPressed.connect(self.objects.press)
+            view.objDragged.connect(self.objects.move)
+            view.objReleased.connect(self.objects.release)
+            view.objFinished.connect(lambda _axis: self.objects.finish())
+            view.hovered.connect(self.objects.hover)
+            view.hit = self.objects.hit
             cell = QWidget()
             hl = QHBoxLayout(cell)
             hl.setContentsMargins(0, 0, 0, 0)
@@ -574,6 +602,15 @@ class MainWindow(QMainWindow):
         self.act_cross.setChecked(True)
         act(m, "Reset views", self.reset_views, ["R"])
         act(m, "Reset window/level", self.reset_wl, ["W"])
+        self.wl_menu = m.addMenu("CT window")
+        self.wl_actions = []
+        for name, ww, wl in WL_PRESETS:
+            a = act(self.wl_menu, f"{name}  (W {ww:.0f}  L {wl:.0f})",
+                    lambda _=False, n=name: self.set_wl_preset(n))
+            self.wl_actions.append(a)
+        self.wl_menu.addSeparator()
+        act(self.wl_menu, "Next CT window", self.next_wl_preset, ["Shift+W"])
+        act(self.wl_menu, "Full range", self.reset_wl)
         m.addSeparator()
         act(m, "Light theme", self.toggle_theme, ["T"])
 
@@ -588,9 +625,21 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         for name, text, key in (("pointer", "Pointer", "A"), ("brush", "Brush", "B"),
                                 ("eraser", "Eraser", "E"), ("fill", "Fill", "F"),
-                                ("grow", "Grow region", "G")):
+                                ("grow", "Grow region", "G"), ("box", "Box", "X"),
+                                ("point", "Point", "."), ("polygon", "Polygon", "P"),
+                                ("polyline", "Polyline", "Shift+P")):
             self.label_actions.append(
                 act(m, text, lambda _=False, n=name: self.set_tool(n), [key]))
+        self.label_actions += [
+            act(m, "Delete selected object", self._delete_key, ["Del"]),
+        ]
+        # Enter and Backspace act on the drawing in progress; window shortcuts, enabled only
+        # while they mean something, so dialogs and text fields keep their own keys.
+        self.act_finish = keys_only(["Return", "Enter"], self.objects.finish)
+        self.act_backspace = keys_only(["Backspace"], self.objects.backspace)
+        for a in (self.act_finish, self.act_backspace):
+            a.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            a.setEnabled(False)
         self.label_actions += [
             act(m, "Larger brush\t]", lambda: self._bracket(1)),
             act(m, "Smaller brush\t[", lambda: self._bracket(-1)),
@@ -606,6 +655,8 @@ class MainWindow(QMainWindow):
                 lambda: self._active_op("keep_largest")),
             act(m, "Remove small pieces of active label…",
                 lambda: self._active_op("remove_small")),
+            act(m, "Fill holes of active label", lambda: self._active_op("fill_holes"),
+                ["Shift+H"]),
             act(m, "Merge active label into…", lambda: self._active_op("merge")),
             act(m, "Clear active label in this case", lambda: self._active_op("clear")),
         ]
@@ -972,6 +1023,7 @@ class MainWindow(QMainWindow):
             self._refresh_inspector()
         self._apply_tool()
         self._show_edit_state()
+        self.objects.reset()
 
     def _base_of(self, case_id: str) -> str:
         c = self.project.case(case_id)
@@ -1042,10 +1094,15 @@ class MainWindow(QMainWindow):
         self.tool = tool
         self.label_panel.set_tool(tool)
         self._apply_tool()
+        if self.objects.draft is not None:
+            self.objects.draft = None
+            self.objects.redraw()
+        self._sync_object_keys()
 
     def _digit(self, n: int):
         if self.ui_mode == "label":
-            self.label_panel.pick_key(n)
+            if self.label_panel.pick_key(n) and self.tool == "pointer" and self.objects.selected:
+                self.objects.relabel(self.label_panel.active)
         elif n <= len(MODES):
             self.set_mode(MODES[n - 1])
 
@@ -1319,7 +1376,8 @@ class MainWindow(QMainWindow):
         return ml if ok else None
 
     def label_op(self, kind: str, value: int, target: int):
-        """keep_largest | remove_small | merge | clear on one label, as one undo step."""
+        """keep_largest | remove_small | fill_holes | merge | clear on one label, as one undo
+        step."""
         if self.ui_mode != "label" or self.edit is None or self.current is None:
             return
         name = self.label_name(value)
@@ -1344,6 +1402,9 @@ class MainWindow(QMainWindow):
             elif kind == "remove_small":
                 c = L.remove_islands(d.prediction, value, min_voxels=min_voxels,
                                      locked=self.locked)
+            elif kind == "fill_holes":
+                c = L.fill_holes(d.prediction, value, self.active_axis,
+                                 overwrite=self.overwrite, locked=self.locked)
             elif kind == "merge":
                 c = L.relabel(d.prediction, value, target, locked=self.locked)
             else:
@@ -1355,10 +1416,14 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage({
                 "keep_largest": f"{name} is already one piece (or empty).",
                 "remove_small": f"{name} has no pieces that small.",
+                "fill_holes": f"{name} has no holes in its "
+                              f"{AXIS_NAMES[self.active_axis].lower()} slices.",
             }.get(kind, f"{name} has no voxels in this case."), 4000)
             return
         self._after_edit(c, {"keep_largest": f"{name}: kept the largest piece",
                              "remove_small": f"{name}: removed small pieces",
+                             "fill_holes": f"{name}: filled the holes in each "
+                                           f"{AXIS_NAMES[self.active_axis].lower()} slice",
                              "merge": f"{name} merged into {self.label_name(target)}",
                              "clear": f"{name} cleared"}[kind])
         if kind in ("merge", "clear"):
@@ -1374,6 +1439,9 @@ class MainWindow(QMainWindow):
 
     def _after_edit(self, change: L.Change | None, what: str = ""):
         if change is None:
+            return
+        if isinstance(change, editing.ObjChange):
+            self._after_object_edit(change, what)
             return
         self._render_slices()
         self._derived_stale = True
@@ -1393,6 +1461,39 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"This case is {state}. Saving a new version puts it back in progress.", 6000)
         self._show_edit_state()
+
+    def _after_object_edit(self, change, what: str = ""):
+        if change is None:
+            return
+        if self.objects.selected and self.objects.objects.by_id(self.objects.selected) is None:
+            self.objects.selected = None
+        self.objects.redraw()
+        self._refresh_objects_panel()
+        self._autosave.start()
+        if what:
+            self.statusBar().showMessage(f"{what}.", 2500)
+        self._show_edit_state()
+
+    def _refresh_objects_panel(self):
+        d = self.current.data if self.current is not None else None
+        objs = d.objects if d is not None else None
+        from mivt_core.objects import ObjectSet
+
+        tags = self.project.config.tags if self.project is not None else {}
+        self.objects_panel.show_state(objs or ObjectSet(), self.objects.selected, tags,
+                                      self.label_name, self.objects.editable)
+        self._sync_object_keys()
+
+    def _sync_object_keys(self):
+        drawing = self.objects.draft is not None
+        label = self.ui_mode == "label"
+        self.act_finish.setEnabled(label and drawing)
+        self.act_backspace.setEnabled(label and (drawing or self.objects.selected is not None))
+
+    def _delete_key(self):
+        if self.ui_mode == "label" and not self.objects.delete_selected():
+            self.statusBar().showMessage("Select an object with the pointer (A) to delete it.",
+                                         3000)
 
     def _render_slices(self):
         for v in self.slice_views.values():
@@ -1474,10 +1575,14 @@ class MainWindow(QMainWindow):
         tmp = Path(tempfile.mkdtemp(prefix="mivt-save-"))
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            path = tmp / f"{cid}{D.mask_suffix(d)}"
-            sitk.WriteImage(D.mask_image(d), str(path), True)
             tool = "mivt-edit:recovered" if getattr(e, "recovered", False) else "mivt-edit"
-            v = self.project.save_version(cid, path, self.author, tool)
+            objects = e.objects if e.objects_dirty else None
+            if not e.mask_dirty and objects is not None and self.project.case(cid).latest:
+                v = self.project.save_objects(cid, objects, self.author, tool)
+            else:
+                path = tmp / f"{cid}{D.mask_suffix(d)}"
+                sitk.WriteImage(D.mask_image(d), str(path), True)
+                v = self.project.save_version(cid, path, self.author, tool, objects=objects)
         except (ProjectError, OSError, ValueError) as exc:
             QApplication.restoreOverrideCursor()
             QMessageBox.warning(self, "Cannot save the version",
@@ -1581,6 +1686,8 @@ class MainWindow(QMainWindow):
 
     # --- comparing versions -------------------------------------------------------------------
     def _escape(self):
+        if self.objects.cancel():
+            return
         if self._compare is not None:
             self.end_compare()
         else:
@@ -1626,9 +1733,11 @@ class MainWindow(QMainWindow):
             return
         QApplication.restoreOverrideCursor()
         self.set_mode("agreement")
+        n_old = len(self.project.objects(c.id, old_id).objects)
+        n_new = len(self.project.objects(c.id).objects)
         self.review.show_compare(old_id, c.latest.id, [
             (self.label_name(r["label"]), theme.label_color(r["label"]), r) for r in rows],
-            unit=d.info.size_unit)
+            unit=d.info.size_unit, objects=(n_old, n_new) if n_old or n_new else None)
         self.statusBar().showMessage(
             f"Comparing {old_id} → {c.latest.id}: amber = added, red = removed. Esc stops.", 6000)
 
@@ -1744,6 +1853,9 @@ class MainWindow(QMainWindow):
         self.visible = None
         self._refresh_overlay()
         self._apply_wl()
+        self._ct = d.rgb is None and float(d.image.min()) <= -900
+        for act in self.wl_actions:
+            act.setEnabled(self._ct)
         self.set_position(self.position)
         self._refresh_inspector()
         self._refresh_review()
@@ -1751,6 +1863,8 @@ class MainWindow(QMainWindow):
         self.st_image.setText(d.source + (f" · {d.note}" if d.note else ""))
         if self.ui_mode == "label":
             self._start_session()
+        self.objects.selected = None
+        self.objects.reset()
         self._offer_recovery()
         self.caseShown.emit(d.ref.id)
 
@@ -1765,6 +1879,7 @@ class MainWindow(QMainWindow):
             view.set_position(self.position)
             self.rulers[axis].set_current(idx[axis])
         self.surface.set_position(self.position)
+        self.objects.redraw(render=False)
         self._render_all()
 
     def step_slice(self, axis: int, delta: int):
@@ -1845,6 +1960,7 @@ class MainWindow(QMainWindow):
         self.visible = visible
         self.surface.set_visible_labels(visible)
         self._refresh_overlay()
+        self.objects.redraw(render=False)
         self._render_all()
 
     def _refresh_overlay(self):
@@ -1876,6 +1992,25 @@ class MainWindow(QMainWindow):
         self.window_level = (max(hi - lo, 1.0), (hi + lo) / 2)
         self._apply_wl()
         self._render_all()
+
+    def is_ct(self) -> bool:
+        """Greyscale intensities that look like Hounsfield units (air near -1000)."""
+        return self._ct
+
+    def set_wl_preset(self, name: str) -> None:
+        if not self.is_ct():
+            self.statusBar().showMessage(
+                "CT windows are in Hounsfield units: this image is not a CT.", 4000)
+            return
+        ww, wl = next((w, lv) for n, w, lv in WL_PRESETS if n == name)
+        self.window_level = (ww, wl)
+        self._apply_wl()
+        self._render_all()
+
+    def next_wl_preset(self) -> None:
+        names = [n for n, _, _ in WL_PRESETS]
+        cur = next((n for n, w, lv in WL_PRESETS if self.window_level == (w, lv)), None)
+        self.set_wl_preset(names[(names.index(cur) + 1) % len(names)] if cur else names[0])
 
     def _apply_wl(self):
         if self.window_level is None:
@@ -1921,12 +2056,22 @@ class MainWindow(QMainWindow):
                     + (f" · {secs:.1f} s" if secs else ""))
             self.inspector.set_verdict(res["verdict"], res["verdict"].capitalize(), meta)
             self.inspector.set_findings(res["findings"])
+            self.inspector.set_objects(
+                [{**o, "name": self.label_name(o["label"], o["name"])}
+                 for o in res.get("objects", [])], d.info.length_unit)
         else:
             running = self.jobs.busy and d.ref.id in self._job_t0
             self.inspector.set_verdict("none", "Verifying…" if running else "Not verified",
                                        "Running locally." if running
                                        else "Press V to verify this case.")
             self.inspector.set_findings([])
+            counts: dict[tuple, int] = {}
+            for o in d.objects.objects:
+                counts[(o.label, o.kind)] = counts.get((o.label, o.kind), 0) + 1
+            self.inspector.set_objects([{"label": lab, "kind": kind, "n_pred": n,
+                                         "name": self.label_name(lab)}
+                                        for (lab, kind), n in sorted(counts.items())],
+                                       d.info.length_unit)
         self.finding_cursor = -1
 
     def label_name(self, label: int, fallback: str | None = None) -> str:
@@ -2018,7 +2163,11 @@ class MainWindow(QMainWindow):
         return Job(case_id=ref.id, prediction=str(ref.prediction),
                    image=str(ref.image) if ref.image else None,
                    reference=str(ref.reference) if ref.reference else None,
-                   profile=str(self.profile_path) if self.profile_path else None)
+                   profile=str(self.profile_path) if self.profile_path else None,
+                   prediction_objects=(str(ref.prediction_objects)
+                                       if ref.prediction_objects else None),
+                   reference_objects=(str(ref.reference_objects)
+                                      if ref.reference_objects else None))
 
     def verify_current(self):
         if self.cases:
@@ -2157,6 +2306,7 @@ class MainWindow(QMainWindow):
             "1 2 3                  agreement / outlines / labels overlay\n"
             "O, [ ]                 overlay on/off, opacity\n"
             "C, R, W                crosshair, reset views, reset window/level\n"
+            "Shift+W                next CT window (lung, soft tissue, bone, brain)\n"
             "T                      light / dark theme\n"
             "Ctrl+Enter             submit for review (projects)\n"
             "Ctrl+Shift+A / F       accept / needs fix\n"
@@ -2168,6 +2318,7 @@ class MainWindow(QMainWindow):
             "D                      3D: ball brush, grow across slices\n"
             "Shift+I                only intensities in range\n"
             "I                      fill between painted slices\n"
+            "Shift+H                fill holes of the active label in each slice\n"
             "Shift+O                paint over other labels\n"
             "Ctrl+Z, Ctrl+Y         undo, redo\n"
             "Ctrl+S                 save as a new version\n\n"

@@ -50,6 +50,28 @@ JPEG, BMP and TIFF.
 Version 2 of this specification added MET-2D. Results of 3D volumes are the same as in version 1. A one-slice volume
 now has an in-plane boundary, where version 1 counted every pixel.
 
+## Objects
+
+Boxes, points and polygons ([Boxes, points and tags](../usage/objects.md)) are compared per label and kind.
+They are positions in LPS mm, so these definitions do not depend on how the image is stored. For an image without
+pixel spacing, mm are pixels.
+
+| ID | Metric | Definition |
+|---|---|---|
+| OBJ-IOU-BOX | Box IoU | volume of the intersection / volume of the union of two axis-aligned boxes. A box that is thinner than one voxel along an axis (a box drawn in a slice) counts as one voxel thick there, centred on its plane |
+| OBJ-IOU-POLY | Polygon IoU | area of the intersection / area of the union of two polygons in the same slice, sampled on a grid 4 times finer than the pixels (even-odd rule). Polygons in different slices: 0 |
+| OBJ-DIST | Point distance | Euclidean distance in mm (px without spacing) |
+| OBJ-MATCH | Matching | all pairs are scored; pairs are taken best first (highest IoU, shortest distance), each object at most once, while the score passes: IoU ≥ `match_iou`, or distance ≤ `point_tolerance_mm` (`_px`) |
+| | `precision` | matched / predicted; `null` with no predicted objects |
+| | `recall` | matched / reference; `null` with no reference objects |
+| | `mean_iou` | mean IoU of the matched boxes or polygons |
+| | `mean_distance`, `max_distance` | over the matched points |
+| — | Polylines | counted (`n_pred`, `n_ref`), not matched |
+| OBJ-TAGS | Tags | case tags: equal or not. Object tags: on matched pairs, how many agree |
+
+Greedy matching is not an optimal assignment. With well separated objects both give the same pairs. With
+crowded, overlapping objects an optimal assignment can match one more pair.
+
 ## MET-EMPTY: empty masks
 
 | Case | Dice / Jaccard | HD, HD95, ASSD | NSD |

@@ -245,6 +245,13 @@ _ICONS = {
     "grow": '<circle cx="8" cy="8" r="1.4"/><path d="M4.6 5.2a4.4 4.4 0 0 1 6.8 0"/>'
             '<path d="M11.4 10.8a4.4 4.4 0 0 1-6.8 0"/><path d="M2.6 3.4a7 7 0 0 1 10.8 0"/>'
             '<path d="M13.4 12.6a7 7 0 0 1-10.8 0"/>',
+    # objects: a dashed box with corner handles, a target point, a polygon, an open line
+    "box": '<rect x="3" y="4" width="10" height="8" stroke-dasharray="2 1.6"/>'
+           '<path d="M2 3h2v2H2zM12 3h2v2h-2zM2 11h2v2H2zM12 11h2v2h-2z" stroke-width="1.1"/>',
+    "point": '<circle cx="8" cy="8" r="1.6"/><path d="M8 2v3M8 11v3M2 8h3M11 8h3"/>',
+    "polygon": '<path d="M3 5.5 8 2.5l5 3.5-1.5 6.5h-7z"/>',
+    "polyline": '<path d="M2.5 12 6 6l3.5 4 4-6.5"/><circle cx="2.5" cy="12" r=".9"/>'
+                '<circle cx="13.5" cy="3.5" r=".9"/>',
     "interpolate": '<path d="M2.5 3.5h11"/><path d="M2.5 12.5h11"/>'
                    '<path d="M2.5 8h2M7 8h2M11.5 8h2"/>',
     "undo": '<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8H7"/>',
@@ -275,5 +282,12 @@ def icon(name: str, color: str, size: int = 16) -> QIcon:
 
 
 def fmt_size(value: float, unit: str) -> str:
-    """A label size in its unit: mL to 2 decimals, mm² to 1, pixels whole."""
-    return f"{value:.2f}" if unit == "mL" else f"{value:.1f}" if unit == "mm²" else f"{value:.0f}"
+    """A label size in its unit, short enough for a narrow column: mL to 2 decimals below
+    10 mL, 1 below 1000 mL and whole above (a lung is 1453 mL, a nodule 0.52 mL); mm² to 1
+    decimal below 1000; pixels whole."""
+    a = abs(value)
+    if unit == "mL":
+        return f"{value:.2f}" if a < 10 else f"{value:.1f}" if a < 1000 else f"{value:.0f}"
+    if unit == "mm²":
+        return f"{value:.1f}" if a < 1000 else f"{value:.0f}"
+    return f"{value:.0f}"

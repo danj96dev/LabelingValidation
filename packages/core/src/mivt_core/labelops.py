@@ -35,6 +35,10 @@ class Change:
     def voxels(self) -> int:
         return int(np.count_nonzero(self.before != self.after))
 
+    @property
+    def nbytes(self) -> int:
+        return self.before.nbytes * 2
+
     def undo(self, labels: np.ndarray) -> None:
         labels[self.box] = self.before
 
@@ -314,6 +318,33 @@ def remove_islands(labels: np.ndarray, value: int, *, keep_largest: bool = False
     return _apply(labels, box, region, value, True, False, locked)
 
 
+def fill_holes(labels: np.ndarray, value: int, plane_axis: int, *, overwrite: bool = False,
+               locked: Iterable[int] = ()) -> Change | None:
+    """Fill the holes of `value` in each slice of the plane `plane_axis`: the voxels that the
+    label encloses in that slice (vessels inside a grown lung, say). Slice by slice, because in
+    3D most such holes are open at one end. Follows the paint rule: other labels are filled
+    only with `overwrite`, locked ones never."""
+    locked = set(locked)
+    if value in locked:
+        return None
+    box = _bbox(labels == value)
+    if box is None:
+        return None
+    m = np.pad(labels[box] == value, 1)  # so holes in the first and last slices count
+    ax = _array_axis(plane_axis)
+    st = np.zeros((3, 3, 3), bool)  # face neighbours within the slice only
+    for a in range(3):
+        if a != ax:
+            idx = [1, 1, 1]
+            idx[a] = slice(None)
+            st[tuple(idx)] = True
+    inside = ndimage.binary_fill_holes(m, structure=st)[1:-1, 1:-1, 1:-1]
+    region = inside & ~m[1:-1, 1:-1, 1:-1] & _allowed(labels[box], value, overwrite, locked)
+    if not region.any():
+        return None
+    return _apply(labels, box, region, value, False, overwrite, locked)
+
+
 def relabel(labels: np.ndarray, source: int, target: int, *,
             locked: Iterable[int] = ()) -> Change | None:
     """Every voxel of `source` becomes `target` (0 clears the label). Merging two labels is
@@ -364,7 +395,9 @@ class History:
 
     @property
     def nbytes(self) -> int:
-        return sum(c.before.nbytes * 2 for c in (*self.undo_stack, *self.redo_stack))
+        # any entry with `nbytes`, `undo(labels)` and `redo(labels)`: the desktop also keeps
+        # object edits here, so one Ctrl+Z history covers masks and objects
+        return sum(c.nbytes for c in (*self.undo_stack, *self.redo_stack))
 
     def undo(self, labels: np.ndarray) -> Change | None:
         if not self.undo_stack:

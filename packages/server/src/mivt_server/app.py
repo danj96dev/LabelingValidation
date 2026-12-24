@@ -29,7 +29,7 @@ from mivt_core.providers import LocalProvider
 from mivt_server import API_VERSION, __version__
 
 SHA256 = r"^[0-9a-f]{64}$"
-SUFFIXES = (".nii.gz", ".nii", ".nrrd", ".mha", ".toml")  # longest match first
+SUFFIXES = (".objects.json", ".nii.gz", ".nii", ".nrrd", ".mha", ".toml")  # longest match first
 CHUNK = 1 << 20
 
 

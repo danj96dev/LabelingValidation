@@ -15,7 +15,16 @@ from scipy import ndimage
 
 from mivt_core import __version__
 from mivt_core.geometry import orientation_findings, reader_crosscheck, same_grid
-from mivt_core.io import ImageInfo, Loaded, as_volume, image_info, is_nifti, load, read_mask
+from mivt_core.io import (
+    ImageInfo,
+    Loaded,
+    as_volume,
+    image_info,
+    is_nifti,
+    load,
+    read_mask,
+    sha256_input,
+)
 from mivt_core.metrics import (
     LIMITATIONS,
     METRIC_SPEC_VERSION,
@@ -24,14 +33,18 @@ from mivt_core.metrics import (
     components,
     voxel_volume_ml,
 )
+from mivt_core.objects import ObjectSet, match, read_objects
 from mivt_core.profile import Profile, Thresholds
 from mivt_core.schemas import (
     ComparisonMetrics,
+    FileRef,
     Finding,
     LabelResult,
     LabelStats,
+    ObjectResult,
     Provenance,
     Space,
+    TagResult,
     VerificationResult,
 )
 
@@ -105,18 +118,20 @@ def _stats(arr: np.ndarray, label: int, spacing, space: Space) -> LabelStats:
 
 
 def _mask_checks(img: sitk.Image, arr: np.ndarray, role: str, profile: Profile,
-                 findings: list[Finding]) -> set[int]:
+                 findings: list[Finding], drawn: set[int] = frozenset()) -> set[int]:
+    """`drawn`: labels the role has as objects; a required label drawn only as boxes or
+    points is not missing."""
     if img.GetPixelID() not in _INT_TYPES:
         findings.append(Finding(check="mask.dtype", severity="error",
                                 message=f"{role}: pixel type {img.GetPixelIDTypeAsString()} "
                                         "is not an integer label type"))
     present = {int(v) for v in np.unique(arr)} - {0}
     if profile.labels:
-        for v in sorted(present - set(profile.labels)):
+        for v in sorted((present | drawn) - set(profile.labels)):
             findings.append(Finding(check="labels.unexpected", severity="error", label=v,
                                     message=f"{role}: label {v} is not in the profile label map"))
         for v, spec in profile.labels.items():
-            if spec.required and v not in present:
+            if spec.required and v not in present | drawn:
                 findings.append(Finding(check="labels.missing", severity="error", label=v,
                                         message=f"{role}: required label {v} ({spec.name}) "
                                                 "is absent"))
@@ -194,18 +209,132 @@ def _threshold_checks(label: int, name: str, m: ComparisonMetrics, t: Thresholds
                                     value=value, limit=limit, location_mm=m.hd_location_mm))
 
 
+def _load_objects(path, role: str, inputs: list[FileRef]) -> ObjectSet:
+    p = Path(path)
+    sha, size = sha256_input(p)
+    inputs.append(FileRef(role=role, path=str(p), sha256=sha, size_bytes=size))
+    try:
+        return read_objects(p)
+    except ValueError as exc:
+        raise ValueError(f"{role}: {p.name}: {str(exc).splitlines()[0]}") from exc
+
+
+def _object_checks(po: ObjectSet, ro: ObjectSet | None, profile: Profile, space: Space,
+                   spacing, findings: list[Finding]) -> tuple[list[ObjectResult],
+                                                         list[TagResult]]:
+    """Match objects per label and kind; every reference object should be found and every
+    predicted one should be real, unless the profile allows a rate (recall_min,
+    precision_min), which turns single misses into warnings."""
+    rules = profile.objects
+    tol = rules.point_tolerance_mm if space.spacing_known else rules.point_tolerance_px
+    keys = {(o.label, o.kind) for o in po.objects}
+    if ro is not None:
+        keys |= {(o.label, o.kind) for o in ro.objects}
+    results: list[ObjectResult] = []
+    pair_tags: dict[str, list[int]] = {}
+    for label, kind in sorted(keys):
+        name = profile.label_name(label)
+        p = [o for o in po.objects if (o.label, o.kind) == (label, kind)]
+        if ro is None:
+            results.append(ObjectResult(label=label, name=name, kind=kind, n_pred=len(p)))
+            continue
+        r = [o for o in ro.objects if (o.label, o.kind) == (label, kind)]
+        if kind == "polyline":  # counts only in this version
+            results.append(ObjectResult(label=label, name=name, kind=kind, n_pred=len(p),
+                                        n_ref=len(r)))
+            continue
+        m = match(p, r, kind, spacing=spacing, match_iou=rules.match_iou,
+                  point_tolerance=tol)
+        k = len(m["pairs"])
+        scores = [sc for _, _, sc in m["pairs"]]
+        res = ObjectResult(label=label, name=name, kind=kind, n_pred=len(p), n_ref=len(r),
+                           matched=k, precision=k / len(p) if p else None,
+                           recall=k / len(r) if r else None)
+        if kind == "point":
+            res.mean_distance = float(np.mean(scores)) if scores else None
+            res.max_distance = float(np.max(scores)) if scores else None
+        else:
+            res.mean_iou = float(np.mean(scores)) if scores else None
+        results.append(res)
+        unit = space.length_unit
+        how = (f"within {tol:g} {unit}" if kind == "point"
+               else f"with IoU >= {rules.match_iou:g}")
+        for o in m["missed"]:
+            findings.append(Finding(
+                check="objects.missed", label=label, location_mm=list(o.center),
+                severity="warning" if rules.recall_min is not None else "error",
+                message=f"{name}: reference {kind} {o.id} has no predicted {kind} {how}"))
+        for o in m["extra"]:
+            findings.append(Finding(
+                check="objects.extra", label=label, location_mm=list(o.center),
+                severity="warning" if rules.precision_min is not None else "error",
+                message=f"{name}: predicted {kind} {o.id} matches no reference {kind} {how}"))
+        plural = {"box": "boxes", "point": "points", "polygon": "polygons"}[kind]
+        for check, value, limit in (("objects.precision", res.precision, rules.precision_min),
+                                    ("objects.recall", res.recall, rules.recall_min),
+                                    ("objects.iou", res.mean_iou, rules.iou_min)):
+            if limit is not None and value is not None and value < limit:
+                what = check.split(".")[1]
+                findings.append(Finding(check=check, severity="error", label=label,
+                                        value=value, limit=limit,
+                                        message=f"{name} {plural}: {what} {value:.3g} "
+                                                f"fails >= {limit}"))
+        for pobj, robj, _ in m["pairs"]:
+            for tag in sorted(set(pobj.tags) | set(robj.tags)):
+                agree = pobj.tags.get(tag) == robj.tags.get(tag)
+                t = pair_tags.setdefault(tag, [0, 0])
+                t[0] += agree
+                t[1] += 1
+                if not agree:
+                    findings.append(Finding(
+                        check="tags.mismatch", severity="error", label=label,
+                        location_mm=list(robj.center),
+                        value=pobj.tags.get(tag), limit=robj.tags.get(tag),
+                        message=f"{name}: {kind} {pobj.id} has {tag} = "
+                                f"{pobj.tags.get(tag) or '(none)'}, the reference "
+                                f"{robj.tags.get(tag) or '(none)'}"))
+    tags = [TagResult(name=t, scope="object", agree=a, total=n)
+            for t, (a, n) in sorted(pair_tags.items())]
+    case_names = sorted(set(po.tags) | (set(ro.tags) if ro is not None else set()))
+    for t in case_names:
+        pv = po.tags.get(t)
+        if ro is None:
+            tags.append(TagResult(name=t, scope="case", prediction=pv, agree=0, total=0))
+            continue
+        rv = ro.tags.get(t)
+        tags.append(TagResult(name=t, scope="case", prediction=pv, reference=rv,
+                              agree=int(pv == rv), total=1))
+        if pv != rv:
+            findings.append(Finding(check="tags.mismatch", severity="error", value=pv, limit=rv,
+                                    message=f"case tag {t}: {pv or '(none)'}, the reference "
+                                            f"{rv or '(none)'}"))
+    return results, tags
+
+
 def verify_case(prediction: str | Path, *, image: str | Path | None = None,
                 reference: str | Path | None = None,
-                profile: Profile | None = None) -> VerificationResult:
-    """Verify one segmentation, optionally against an image grid and a reference segmentation."""
+                profile: Profile | None = None,
+                prediction_objects: str | Path | None = None,
+                reference_objects: str | Path | None = None) -> VerificationResult:
+    """Verify one segmentation, optionally against an image grid and a reference segmentation,
+    and the objects and tags drawn on it (`*.objects.json`) against reference objects."""
     profile = profile or Profile()
     started = datetime.now(UTC)
     findings: list[Finding] = []
 
+    obj_inputs: list[FileRef] = []
+    po = ro = None
+    if prediction_objects is not None or reference_objects is not None:
+        po = (_load_objects(prediction_objects, "prediction_objects", obj_inputs)
+              if prediction_objects is not None else ObjectSet())
+        if reference_objects is not None:
+            ro = _load_objects(reference_objects, "reference_objects", obj_inputs)
+
     pred, info = _load_checked(prediction, "prediction", profile, findings)
     inputs = [pred.ref]
     pred_arr = sitk.GetArrayFromImage(pred.image)
-    present = _mask_checks(pred.image, pred_arr, "prediction", profile, findings)
+    present = _mask_checks(pred.image, pred_arr, "prediction", profile, findings,
+                           {o.label for o in po.objects} if po is not None else set())
 
     if image is not None:
         img, info = _load_checked(image, "image", profile, findings)  # the image decides units
@@ -222,7 +351,8 @@ def verify_case(prediction: str | Path, *, image: str | Path | None = None,
         grid = same_grid(ref.image, pred.image, "reference", "prediction", profile.geometry)
         findings += grid
         ref_arr = sitk.GetArrayFromImage(ref.image)
-        present |= _mask_checks(ref.image, ref_arr, "reference", profile, findings)
+        present |= _mask_checks(ref.image, ref_arr, "reference", profile, findings,
+                                {o.label for o in ro.objects} if ro is not None else set())
         if grid:  # never compare masks on different grids
             findings.append(Finding(check="compare.skipped", severity="error",
                                     message="comparison skipped: prediction and reference grids "
@@ -253,6 +383,14 @@ def verify_case(prediction: str | Path, *, image: str | Path | None = None,
                               space)
         results.append(lr)
 
+    obj_results, tag_results = [], []
+    if po is not None:
+        inputs += obj_inputs
+        # spacing along each physical (LPS) axis, which is how objects are stored
+        d = np.abs(np.array(pred.image.GetDirection()).reshape(3, 3))
+        phys = tuple(float(v) for v in d @ np.asarray(spacing, float))
+        obj_results, tag_results = _object_checks(po, ro, profile, space, phys, findings)
+
     counts = {s: sum(f.severity == s for f in findings) for s in ("info", "warning", "error")}
     return VerificationResult(
         verdict="fail" if counts["error"] else "pass",
@@ -260,6 +398,8 @@ def verify_case(prediction: str | Path, *, image: str | Path | None = None,
         counts=counts,
         findings=findings,
         labels=results,
+        objects=obj_results,
+        tags=tag_results,
         provenance=Provenance(
             metric_spec_version=METRIC_SPEC_VERSION,
             tool_version=__version__,

@@ -9,9 +9,11 @@ nav = [
   { "Usage" = [
       "usage/walkthrough.md",
       "usage/labeling.md",
+      "usage/chest-ct.md",
       "usage/projects.md",
       "usage/dicom.md",
       "usage/images-2d.md",
+      "usage/objects.md",
       "usage/verify.md",
       "usage/desktop.md",
       "usage/remote.md",

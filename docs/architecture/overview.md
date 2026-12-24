@@ -57,9 +57,12 @@ flowchart LR
 | `mivt_core.geometry`, `metrics`, `verify` | grid checks, the [metrics](../reference/metrics.md), one-case verification |
 | `mivt_core.report` | the self-contained HTML report |
 | `mivt_core.labelops` | editing operations: brush, fill, grow, interpolation, island removal, relabel |
-| `mivt_core.project` | projects: label schema, versions, review decisions, CSV export |
+| `mivt_core.project` | projects: label schema, tags, versions, review decisions, CSV export |
+| `mivt_core.objects` | boxes, points, polygons, polylines and tags: the file format, IoU and matching |
+| `mivt_core.coco` | COCO export and import, the objects CSV |
 | `mivt_core.jobs`, `providers`, `remote`, `worker` | the job contract, local worker and remote server client |
 | `mivt_core.phantoms` | synthetic data with known answers (tests, demos, docs) |
 | `mivt_desktop.data` | cases loaded for display: LPS volumes, overlays, units |
 | `mivt_desktop.editing` | the edit session: undo/redo, recovery file |
 | `mivt_desktop.main_window`, `viewers`, `panels`, `label_ui`, `review_ui` | the window, the VTK views and the side panels |
+| `mivt_desktop.objects_ui` | drawing and editing objects, the OBJECTS and TAGS panel |

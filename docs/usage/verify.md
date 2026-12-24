@@ -43,6 +43,7 @@ The box has a small detached fragment: HD95 ignores it, but `max_components` cat
 and no scripts. It contains:
 
 - the verdict, a per-label metrics table with failing values in red, and the findings with their locations
+- when objects were verified, an Objects table (matched, precision, recall, fit per label and kind) and a Tags table
 - one axial snapshot per label, taken at the slice with the most disagreement, in the desktop app's colours (missed
   voxels in red, extra in amber, each hatched on its own diagonal). Snapshots need the input files still on disk.
 - the inputs with SHA-256 hashes, the profile and its hash, and provenance: operation, metric spec, tool, library
@@ -51,7 +52,7 @@ and no scripts. It contains:
 
 ## Result file
 
-`result.json` follows schema version 2 (`mivt_core/schemas.py`):
+`result.json` follows schema version 3 (`mivt_core/schemas.py`):
 
 | Field | Contents |
 |---|---|
@@ -59,10 +60,15 @@ and no scripts. It contains:
 | `space` | `dims` (2 or 3) and `spacing_known`: whether lengths are mm or pixels ([2D images](images-2d.md#pixels-and-millimetres)) |
 | `findings[]` | `check` id, `severity`, `message`, and optional `label`, `value`, `limit` |
 | `labels[]` | per label: prediction and reference stats (voxels, `volume_ml` or `area_mm2`, components, bounding box) and `comparison` metrics (`*_mm`, or `*_px` without a pixel spacing) |
+| `objects[]` | per label and kind of [object](objects.md): counts, matched, `precision`, `recall`, `mean_iou` or `mean_distance` (empty without object files) |
+| `tags[]` | per tag: the predicted and reference value (case tags) or how many matched pairs agree (object tags) |
 | `provenance` | SHA-256 of every input, profile and profile hash, metric spec version, tool and library versions, platform, timestamps, limitations |
 
 Two runs on the same inputs produce identical results apart from timestamps; a test enforces this. Version 2 added
-`space` and the 2D fields. Version 1 results still load.
+`space` and the 2D fields, version 3 `objects` and `tags`. Results of versions 1 and 2 still load.
+
+Objects are verified when you pass their files: `--objects prediction.objects.json` and
+`--reference-objects reference.objects.json` (see [Boxes, points and tags](objects.md#verify)).
 
 ## Check ids
 
@@ -78,3 +84,6 @@ Two runs on the same inputs produce identical results apart from timestamps; a t
 | `labels.volume_range` / `labels.area_range` / `labels.components` | error | profile limits |
 | `compare.<metric>` | error | threshold failed, or metric undefined |
 | `compare.<metric>` | info | a limit in mm on an image without pixel spacing (or in px on one with), not applied |
+| `objects.missed` / `objects.extra` | error (warning when `recall_min` / `precision_min` is set) | a reference object with no match / a predicted object that matches nothing, with its location |
+| `objects.precision` / `.recall` / `.iou` | error | below the profile's object limits |
+| `tags.mismatch` | error | a case tag differs, or a matched pair disagrees on an object tag |

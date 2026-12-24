@@ -56,7 +56,7 @@ def test_paint_undo_save_and_reverify(proj, qtbot):
     qtbot.waitUntil(lambda: cid in win.results, timeout=60000)
 
     win.set_ui_mode("label")
-    assert win.rail.isVisibleTo(win) and win.right_stack.currentWidget() is win.label_panel
+    assert win.rail.isVisibleTo(win) and win.label_panel.isVisibleTo(win)
     assert not win.seg_box.isVisibleTo(win) and win.mode == "labels"
     rows = [r.value for r in win.label_panel.rows]
     assert rows[:2] == [1, 2]                       # the schema, from the demo profile
@@ -211,3 +211,30 @@ def test_add_label_from_the_app(tmp_path, qtbot, monkeypatch):
     assert Project.open(p.folder).config.labels[win.label_panel.active].name == "lesion"
     win._ask_leave = lambda q: "discard"
     win.close()
+
+
+@pytest.mark.req("UI-4")
+def test_ct_window_presets(qtbot, proj, tmp_path):
+    from mivt_core.phantoms import demo_2d
+
+    win = window(qtbot, proj.folder, _ask_leave=lambda q: "discard")
+    assert win.is_ct()  # the demo volumes are in HU: air at -1000
+    win.set_wl_preset("Lung")
+    assert win.window_level == (1500.0, -600.0)
+    assert win.wl_label.text() == "W 1500  L -600"
+    win.next_wl_preset()
+    assert win.window_level == (400.0, 40.0)
+    assert all(a.isEnabled() for a in win.wl_actions)
+    win.reset_wl()
+    lo, hi = win.current.data.intensity_range
+    assert win.window_level == (hi - lo, (hi + lo) / 2)
+
+    demo_2d(tmp_path / "xr", n_cases=2)  # a radiograph is not a CT
+    win.open_folder(tmp_path / "xr")
+    qtbot.waitUntil(lambda: win.current is not None and win.current.data.dims == 2,
+                    timeout=20000)
+    before = win.window_level
+    assert not win.is_ct()
+    assert not any(a.isEnabled() for a in win.wl_actions)
+    win.set_wl_preset("Lung")
+    assert win.window_level == before

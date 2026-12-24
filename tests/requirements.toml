@@ -170,6 +170,10 @@ text = "The desktop shows where processing runs, and before anything is sent to 
 area = "Desktop"
 text = "For a project, the queue shows every case's review state, and submit, needs fix and accept taken in the desktop are recorded in the project."
 
+[UI-4]
+area = "Desktop"
+text = "CT images can be shown with standard display windows (lung, soft tissue, bone, brain) in Hounsfield units; other images are not offered them."
+
 [PRJ-1]
 area = "Projects"
 text = "Creating and working in a project never changes the data folder."
@@ -290,6 +294,10 @@ text = "Region growing fills the face-connected voxels of similar intensity arou
 area = "Editing"
 text = "Island removal keeps the largest piece or removes pieces below a size (26-connected, as verification counts components); relabelling merges a label into another or clears it; locked labels are refused."
 
+[EDT-16]
+area = "Editing"
+text = "Fill holes fills, in each slice of the chosen plane, the voxels a label encloses; holes open to the outside of the slice stay, other labels are kept unless painting over them is on, and locked labels are refused."
+
 [EDT-14]
 area = "Editing"
 text = "The 3D brush paints a ball that is round in millimetres across slices, the same whichever view it is dragged in."
@@ -325,3 +333,31 @@ text = "Masks of 2D image files are saved as PNG versions (.seg.png) on the imag
 [IMG-7]
 area = "2D images"
 text = "The desktop shows a 2D image in one large view, without patient orientation letters or 3D view; 3D-only tools (3D brush, grow in 3D, fill between slices) are off for it."
+
+[OBJ-1]
+area = "Objects"
+text = "Boxes, points, polygons and polylines are validated (point count, one slice per polygon or polyline, unique ids) and survive a write and read unchanged."
+
+[OBJ-2]
+area = "Objects"
+text = "Box and polygon IoU and point distances are correct; matching pairs the best scores first and uses each object once."
+
+[OBJ-3]
+area = "Objects"
+text = "A project stores objects and case tags with each version, checks them against the label schema and tag definitions, keeps them across mask-only saves, and exports object counts and case tags in the review CSV."
+
+[OBJ-4]
+area = "Objects"
+text = "Verification matches predicted and reference objects per label and kind, reports precision, recall, IoU or distance, locates missed and extra objects, checks tag agreement and applies the profile's object limits."
+
+[OBJ-5]
+area = "Objects"
+text = "Object files next to masks are found in case folders and flat image folders and can be verified from the command line."
+
+[OBJ-6]
+area = "Objects"
+text = "Objects of 2D cases export to COCO JSON and import back unchanged (boxes, polygons, keypoints, tags as attributes), with coordinates mapped through the image geometry; what cannot be imported is counted, never silently dropped."
+
+[OBJ-7]
+area = "Objects"
+text = "In the desktop, boxes, points, polygons and polylines are drawn in the slice they belong to, selected, moved, reshaped, relabelled, tagged and deleted; object edits share one undo history with mask edits, save with the mask as one version, and are read-only in Review mode."

@@ -1,12 +1,18 @@
 """Regenerate the screenshots of the usage guides.
 
-Usage:  uv run python build/docs/guide_screenshots.py [walkthrough|review|dicom|label|images|all]
+Usage:  uv run python build/docs/guide_screenshots.py
+            [walkthrough|review|dicom|label|images|objects|chest-ct|all]
 
 walkthrough: docs/usage/walkthrough.md (docs/assets/guide/*.png)
 review:      docs/usage/projects.md (docs/assets/guide/projects/*.png)
 dicom:       docs/usage/dicom.md (docs/assets/guide/dicom/*.png), synthetic DICOM only
 label:       docs/usage/labeling.md (docs/assets/guide/label/*.png), synthetic DICOM only
 images:      docs/usage/images-2d.md (docs/assets/guide/images/*.png), synthetic 2D images
+objects:     docs/usage/objects.md (docs/assets/guide/objects/*.png), synthetic 2D images
+chest-ct:    docs/usage/chest-ct.md (docs/assets/guide/chest-ct/*.png), a real public chest CT
+             (NLST, CC BY 4.0) from sample_data/ct-lung-screening-nlst-series. sample_data/ is
+             not in the repository: without it this flow is skipped. The app never shows patient
+             identifiers, and the captures show no local paths.
 
 Drives the real desktop app through a review session on a fresh synthetic dataset (dark theme,
 1440x900, local processing) and writes docs/assets/guide/*.png. Captures never read the screen
@@ -561,6 +567,249 @@ class ImagesSession(Session):
         yield
 
 
+class ObjectsSession(Session):
+    """Objects and tags on 2D images: verify predicted boxes and landmarks against the
+    reference, then draw, edit and tag objects in Label mode and save them."""
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("skin_001"))
+        yield
+        w.verify_all()
+        self.until(lambda: len(w.results) == len(w.cases))
+        yield
+        w.go_to(next(i for i, c in enumerate(w.cases) if c.id == "xray_002"))
+        self.until(self.case_shown("xray_002"))
+        yield
+        d = w.current.data
+        # zoom on the shifted lung: the predicted landmark beside the reference one
+        lm = next(o for o in d.ref_objects.objects if o.kind == "point")
+        w.set_position(lm.points[0])
+        self.zoom(AXIAL, 70)
+        yield
+        self.shot("o01-review", w.slice_views[AXIAL].parentWidget())
+        self.shot("o02-findings", w.inspector, height=560)
+        yield
+        w.reset_views()
+        # Label mode on the skin photo: a box around the lesion, a tag, a polygon
+        w.go_to(next(i for i, c in enumerate(w.cases) if c.id == "skin_002"))
+        self.until(self.case_shown("skin_002"))
+        yield
+        w.set_ui_mode("label")
+        d = w.current.data
+        w.label_panel.set_active(4)
+        view = w.slice_views[AXIAL]
+        for o in list(d.objects.objects):  # start from an empty case: draw it by hand
+            w.objects.select(o.id, jump=False)
+            w.objects.delete_selected()
+        ys, xs = np.nonzero(d.reference[0] == 4)
+        w.set_tool("box")
+        a, b = d.to_mm((xs.min(), ys.min(), 0)), d.to_mm((xs.max(), ys.max(), 0))
+        view.objPressed.emit(AXIAL, a)
+        mid = d.to_mm(((xs.min() + xs.max()) * 0.6, (ys.min() + ys.max()) * 0.6, 0))
+        view.objDragged.emit(AXIAL, mid)
+        yield
+        self.shot("o03-drawing-box")
+        view.objDragged.emit(AXIAL, b)
+        view.objReleased.emit(AXIAL, b)
+        yield
+        w.set_tool("pointer")
+        box = d.objects.objects[-1]
+        w.objects.select(box.id, jump=False)
+        w.objects_panel.combos[("case", "quality")].setCurrentText("good")
+        w.objects_panel.combos[("object", "grade")].setCurrentText("2")
+        yield
+        self.shot("o04-box-selected")
+        self.shot("o05-panel", w.objects_panel)
+        yield
+        w.set_tool("polygon")
+        cx, cy = xs.mean(), ys.mean()
+        rx, ry = (xs.max() - xs.min()) / 2, (ys.max() - ys.min()) / 2
+        for t in np.linspace(0, 2 * np.pi, 9)[:-1][:6]:
+            view.objPressed.emit(AXIAL, d.to_mm((cx + rx * np.cos(t), cy + ry * np.sin(t), 0)))
+        w.objects.hover(d.to_mm((cx + rx * np.cos(5.6), cy + ry * np.sin(5.6), 0)))
+        yield
+        self.shot("o06-polygon", view.parentWidget())
+        w.objects.finish()
+        yield
+        w.save_edits()
+        yield
+        self.shot("o07-saved", w.review)
+        yield
+
+
+CHEST_CT = ROOT / "sample_data" / "ct-lung-screening-nlst-series"
+CHEST_CT_PROFILE = """\
+schema_version = "1"
+name = "chest-ct"
+
+[labels.1]
+name = "right lung"
+volume_ml = [500, 4500]
+max_components = 1
+
+[labels.2]
+name = "left lung"
+volume_ml = [500, 4000]
+max_components = 1
+
+[labels.3]
+name = "airway"
+volume_ml = [5, 200]
+max_components = 1
+
+[labels.4]
+name = "carina"
+required = false
+"""
+# where to click, as image indices (x, y, z) of the LPS volume: found by looking at the scan
+TRACHEA, RIGHT_LUNG, LEFT_LUNG = (253, 250, 135), (100, 256, 75), (400, 256, 75)
+
+
+def carina_index(airway: np.ndarray) -> tuple[float, float, float]:
+    """The carina, where the trachea splits: the lowest axial slice (array z, y, x) in which
+    the airway is still one piece, going down from the top. Returns (x, y, z) indices."""
+    import SimpleITK as sitk
+
+    zs = np.nonzero(airway.any(axis=(1, 2)))[0]
+    last = int(zs.max())
+    for z in range(int(zs.max()), int(zs.min()) - 1, -1):
+        cc = sitk.GetArrayFromImage(sitk.ConnectedComponent(
+            sitk.GetImageFromArray(airway[z].astype(np.uint8))))
+        sizes = np.bincount(cc.ravel())[1:]
+        if (sizes > 20).sum() >= 2:
+            break
+        last = z
+    ys, xs = np.nonzero(airway[last])
+    return float(xs.mean()), float(ys.mean()), float(last)
+
+
+def seed_chest_ct(root: Path) -> Path:
+    """A project over one real chest CT series: the data folder holds the series as a case
+    and a profile with the label schema; a case tag for image quality."""
+    import shutil
+
+    from mivt_core.project import Project
+
+    data = root / "chest-ct"
+    shutil.copytree(CHEST_CT, data / "nlst_001" / "ct", ignore=shutil.ignore_patterns("*.txt"))
+    (data / "profile.toml").write_text(CHEST_CT_PROFILE, encoding="utf-8")
+    proj = Project.create(root / "chest-ct-labels", data)
+    proj.set_tag("quality", ["good", "motion", "noise"])
+    return proj.folder
+
+
+class ChestCtSession(Session):
+    """docs/usage/chest-ct.md: label the lungs and airway of a real chest CT, mark the carina,
+    tag the case, save, verify against the profile, submit."""
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("nlst_001"))
+        yield
+        self.shot("ct01-opened")
+        yield
+        w.set_wl_preset("Lung")
+        yield
+        self.shot("ct02-lung-window")
+        sb = w.statusBar()
+        self.shot("ct03-status", sb, height=sb.height())
+        yield
+        w.set_ui_mode("label")
+        yield
+        self.shot("ct04-label-panel", w.label_panel, height=170)
+        d = w.current.data
+        trachea = d.to_mm(TRACHEA)
+        # the airway first: Grow in 3D with a small tolerance from the trachea
+        w.label_panel.set_active(3)
+        w.set_tool("grow")
+        if not w.three_d:
+            w._toggle_three_d()
+        w.label_panel.tol_slider.setValue(4)
+        w.set_position(trachea)
+        w._click_tool(AXIAL, trachea)
+        self.until(lambda: 3 in w.current.surfaces)
+        yield
+        self.shot("ct05-grow-options", w.label_panel, start=w.label_panel.tool_header)
+        cx, cy, cz = carina_index(d.prediction == 3)
+        w.set_position(d.to_mm((cx, cy, (cz + TRACHEA[2]) / 2)))
+        self.zoom(CORONAL, 75)
+        yield
+        self.shot("ct06-airway", self.cell(CORONAL))
+        yield
+        # then each lung: the airway is already labelled, so the lungs cannot grow into it
+        w.label_panel.tol_slider.setValue(7)
+        for value, idx in ((1, RIGHT_LUNG), (2, LEFT_LUNG)):
+            w.label_panel.set_active(value)
+            p = d.to_mm(idx)
+            w.set_position(p)
+            w._click_tool(AXIAL, p)
+        self.until(lambda: {1, 2} <= set(w.current.surfaces))
+        yield
+        w.set_position(d.to_mm(RIGHT_LUNG))
+        self.zoom(AXIAL, 60)
+        yield
+        self.shot("ct07a-holes", self.cell(AXIAL))
+        # vessels stay unlabelled: fill the holes of each lung, slice by slice (Shift+H)
+        w.active_axis = AXIAL
+        for value in (1, 2):
+            w.label_panel.set_active(value)
+            w._active_op("fill_holes")
+        yield
+        self.shot("ct07b-filled", self.cell(AXIAL))
+        w.reset_views()
+        w.set_position(d.to_mm(RIGHT_LUNG))
+        yield 1500
+        self.shot("ct07-lungs")
+        yield
+        # the carina as a point object, and the case tag
+        carina = d.to_mm((cx, cy, cz))
+        w.label_panel.set_active(4)
+        w.set_tool("point")
+        w.set_position(carina)
+        view = w.slice_views[CORONAL]
+        view.objPressed.emit(CORONAL, carina)
+        view.objReleased.emit(CORONAL, carina)
+        w.set_tool("pointer")
+        w.objects_panel.combos[("case", "quality")].setCurrentText("good")
+        self.zoom(CORONAL, 60)
+        yield
+        self.shot("ct08-carina", self.cell(CORONAL))
+        self.shot("ct09-objects-panel", w.objects_panel)
+        yield
+        w.save_edits()
+        yield
+        w.set_ui_mode("review")
+        w.verify_current()
+        self.until(lambda: "nlst_001" in w.results)
+        yield
+        for f in w.results["nlst_001"].get("findings", []):
+            print("   finding:", f.get("severity"), f.get("check"), f.get("message"))
+        self.shot("ct10-verified", w.inspector, height=520)
+        yield
+        QTimer.singleShot(400, lambda: self.note(None, "Lungs, airway and carina labelled."))
+        w.review_action("submit")
+        yield
+        self.shot("ct11-submitted", w.review)
+        yield
+
+
+def seed_objects_project(root: Path) -> Path:
+    from mivt_core.project import Project
+
+    data = root / "images"
+    demo_2d(data, n_cases=6)
+    proj = Project.create(root / "image-objects", data)
+    proj.set_tag("quality", ["good", "blurry", "artifact"])
+    proj.set_tag("grade", ["1", "2", "3"], scope="object")
+    proj.import_predictions("annotator")
+    return proj.folder
+
+
 def seed_images_project(root: Path) -> Path:
     from mivt_core.project import Project
 
@@ -641,6 +890,14 @@ def run(kind: str) -> int:
         OUT = ROOT / "docs" / "assets" / "guide" / "images"
         OUT.mkdir(parents=True, exist_ok=True)
         s = ImagesSession(app, win, seed_images_project(root))
+    elif kind == "objects":
+        OUT = ROOT / "docs" / "assets" / "guide" / "objects"
+        OUT.mkdir(parents=True, exist_ok=True)
+        s = ObjectsSession(app, win, seed_objects_project(root))
+    elif kind == "chest-ct":
+        OUT = ROOT / "docs" / "assets" / "guide" / "chest-ct"
+        OUT.mkdir(parents=True, exist_ok=True)
+        s = ChestCtSession(app, win, seed_chest_ct(root))
     elif kind == "dicom":
         OUT = ROOT / "docs" / "assets" / "guide" / "dicom"
         OUT.mkdir(parents=True, exist_ok=True)
@@ -660,7 +917,13 @@ def run(kind: str) -> int:
 
 def main() -> int:
     kind = sys.argv[1] if len(sys.argv) > 1 else "all"
-    kinds = ["walkthrough", "review", "dicom", "label", "images"] if kind == "all" else [kind]
+    kinds = (["walkthrough", "review", "dicom", "label", "images", "objects"] if kind == "all"
+             else [kind])
+    if kind == "all" and CHEST_CT.is_dir():
+        kinds.append("chest-ct")
+    if "chest-ct" in kinds and not CHEST_CT.is_dir():
+        print(f"chest-ct: {CHEST_CT.relative_to(ROOT)} not found, skipped", file=sys.stderr)
+        kinds.remove("chest-ct")
     return max(run(k) for k in kinds)
 
 

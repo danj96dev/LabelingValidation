@@ -12,14 +12,16 @@ and records the review decisions. Your data folder is only read, never changed. 
     - **Fill between slices**: paint a few slices, the app fills the rest.
     - **Grow**: one click fills a structure of similar intensity, in a slice or in 3D.
     - An intensity range that limits the brush, eraser and fill (threshold painting).
-    - Clean-up: keep the largest piece, remove small pieces, merge or clear a label.
+    - Clean-up: keep the largest piece, remove small pieces, fill holes, merge or clear a label.
     - An active label, locked and hidden labels, and an optional "paint over other labels".
     - Undo and redo, saving as a new version, autosave to a recovery file, and verification of the new
       version.
     - Comparing two versions of a case.
 
-    Boxes, points and polygons, 2D images and model pre-labels come later: see the
-    [labeling plan](../architecture/labeling-plan.md).
+    Boxes, points and polygons are in [Boxes, points and tags](objects.md), 2D images in
+    [2D images](images-2d.md). Model pre-labels come later: see the
+    [labeling plan](../architecture/labeling-plan.md). For a worked example on a real scan, see
+    [a chest CT](chest-ct.md).
 
 The screenshots use synthetic DICOM data. To follow along with the same data:
 
@@ -210,6 +212,7 @@ Right-click a label in the list, or use the *Label* menu for the active label:
 |---|---|
 | Keep the largest piece | Erases every piece of the label except the largest (pieces touching at a corner count as one, as in verification) |
 | Remove small pieces… | Erases the pieces smaller than a size you give, in mL |
+| Fill holes (Shift+H) | In each slice of the active view, adds the voxels the label encloses: vessels inside a grown lung, say ([example](chest-ct.md#4-grow-each-lung)). Other labels are kept unless painting over them is on |
 | Merge into | Turns every voxel of the label into another label |
 | Clear in this case | Erases the label in this case. The label stays in the schema |
 
@@ -293,17 +296,22 @@ mivt project compare ct-labels case_001 v0001 v0003
 |---|---|
 | L | Label mode / Review mode |
 | A, B, E, F, G | pointer, brush, eraser, fill, grow |
+| X, ., P, Shift+P | box, point, polygon, polyline ([objects](objects.md)) |
+| Enter, Backspace | close a polygon or end a polyline, remove its last point |
+| Delete | remove the selected object |
 | 1–9, / | choose a label, find a label |
 | [ ] | brush size (Grow: tolerance) |
 | I | fill between slices |
 | D | 3D: ball brush, grow across slices |
 | Shift+I | only intensities in range |
+| Shift+H | fill holes of the active label, slice by slice |
+| Shift+W, W | next CT window (lung, soft tissue, bone, brain), full range |
 | Shift+O | paint over other labels |
 | Shift+drag | move the crosshair |
 | Ctrl+Z, Ctrl+Y | undo, redo |
 | Ctrl+S | save as a new version |
 | Ctrl+Enter | submit for review |
 | J / K | next / previous case (asks first if there are unsaved edits) |
-| Esc | stop comparing versions |
+| Esc | stop drawing an object, clear the selection, stop comparing versions |
 
 In Review mode, **1 2 3** switch the overlay mode and **[ ]** change the overlay opacity, as before.

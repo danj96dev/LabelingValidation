@@ -35,6 +35,15 @@ TOOLS = (("pointer", "Pointer: move the crosshair", "A"),
          ("eraser", "Eraser: clear the active label", "E"),
          ("fill", "Fill: fill a closed outline in the slice", "F"),
          ("grow", "Grow: click a structure to fill similar connected voxels", "G"))
+OBJECT_TOOLS = (("box", "Box: drag to draw a box in the slice", "X"),
+                ("point", "Point: click to place a point", "."),
+                ("polygon", "Polygon: click its corners; double click, Enter or the first "
+                            "point closes it", "P"),
+                ("polyline", "Polyline: click its points; double click or Enter ends it",
+                 "Shift+P"))
+TOOL_TEXT = {"brush": "Brush", "eraser": "Eraser", "fill": "Fill", "grow": "Grow",
+             "pointer": "Pointer", "box": "Box", "point": "Point", "polygon": "Polygon",
+             "polyline": "Polyline"}
 ROLE_VALUE = Qt.ItemDataRole.UserRole + 10
 
 
@@ -84,14 +93,19 @@ class ToolRail(QWidget):
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         self.buttons: dict[str, KeyButton] = {}
-        for name, tip, key in TOOLS:
-            b = KeyButton(key)
-            b.setCheckable(True)
-            b.setToolTip(f"{tip} ({key})")
-            b.clicked.connect(lambda _=False, n=name: self.toolChosen.emit(n))
-            self.group.addButton(b)
-            self.buttons[name] = b
-            lay.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
+        for tools in (TOOLS, OBJECT_TOOLS):
+            if tools is OBJECT_TOOLS:  # paint tools, then object tools
+                lay.addSpacing(4)
+                lay.addWidget(self._rule(), 0, Qt.AlignmentFlag.AlignHCenter)
+                lay.addSpacing(4)
+            for name, tip, key in tools:
+                b = KeyButton(key.replace("Shift+", "⇧"))
+                b.setCheckable(True)
+                b.setToolTip(f"{tip} ({key})")
+                b.clicked.connect(lambda _=False, n=name: self.toolChosen.emit(n))
+                self.group.addButton(b)
+                self.buttons[name] = b
+                lay.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
         rule = QWidget()
         rule.setObjectName("RailRule")
         rule.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -127,6 +141,14 @@ class ToolRail(QWidget):
         self.set_tokens(tokens)
         self.set_tool("brush")
         self.set_history(False, False, False)
+
+    @staticmethod
+    def _rule() -> QWidget:
+        rule = QWidget()
+        rule.setObjectName("RailRule")
+        rule.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        rule.setFixedSize(24, 1)
+        return rule
 
     def set_tokens(self, t: theme.Tokens):
         self.t = t
@@ -242,6 +264,7 @@ class LabelPanel(QWidget):
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
         self.table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.table.setMinimumHeight(28 + 26 * 4)  # four labels stay in view
         lay.addWidget(self.table, 1)
         self.empty = QLabel("No labels yet. Add the first label to start painting.")
         self.empty.setObjectName("Muted")
@@ -337,8 +360,16 @@ class LabelPanel(QWidget):
         self.hint = QLabel("")
         self.hint.setObjectName("Muted")
         self.hint.setWordWrap(True)
+        # the hint keeps its text height; spare height goes to the LABELS table
+        self.hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         opts.addWidget(self.hint)
-        lay.addLayout(opts)
+        # in a widget that never grows: spare height goes to the LABELS table (a bare layout
+        # with a word-wrapped label takes a share of it through Qt's height-for-width path)
+        options = QWidget()
+        options.setLayout(opts)
+        options.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        lay.addWidget(options)
         self.unit = "mL"   # of the size column
         self.volume = True  # False for a 2D image: no 3D options
         self.tool = "brush"
@@ -469,8 +500,7 @@ class LabelPanel(QWidget):
     # ------------------------------------------------------------ tool options
     def set_tool(self, tool: str):
         self.tool = tool
-        self.tool_header.setText({"brush": "Brush", "eraser": "Eraser", "fill": "Fill",
-                                  "grow": "Grow", "pointer": "Pointer"}[tool])
+        self.tool_header.setText(TOOL_TEXT[tool])
         sized = tool in ("brush", "eraser")
         for w in (self.size_caption, self.size_slider, self.size_text):
             w.setVisible(sized)
@@ -479,7 +509,7 @@ class LabelPanel(QWidget):
         self.three_d.setVisible(tool in ("brush", "eraser", "grow") and self.volume)
         self.three_d.setText("Grow in 3D, across slices  (D)" if tool == "grow"
                              else "3D ball across slices  (D)")
-        self.overwrite.setVisible(tool != "pointer")
+        self.overwrite.setVisible(tool in ("brush", "eraser", "fill", "grow"))
         self.overwrite.setText("Erase other labels too" if tool == "eraser"
                                else "Paint over other labels")
         ranged = tool in ("brush", "eraser", "fill")
@@ -492,7 +522,16 @@ class LabelPanel(QWidget):
             "fill": "Click inside a closed outline to fill it in this slice.",
             "grow": "Click a structure: connected voxels of similar intensity get the active "
                     "label. Ctrl+Z if it leaks, then lower the tolerance.",
-            "pointer": "Click to move the crosshair. B brush, E eraser, F fill, G grow.",
+            "pointer": "Click to move the crosshair, or click an object to select it: drag "
+                       "moves it, its handles reshape it, Delete removes it, a number key "
+                       "relabels it.",
+            "box": "Drag in a slice to draw a box with the active label. It covers whole "
+                   "pixels.",
+            "point": "Click to place a point with the active label.",
+            "polygon": "Click the corners. Double click, Enter or a click on the first point "
+                       "closes it. Backspace removes the last point, Esc cancels.",
+            "polyline": "Click the points. Double click or Enter ends it. Backspace removes "
+                        "the last point, Esc cancels.",
         }[tool])
 
     def _range_toggled(self, on: bool, emit: bool = True):
@@ -530,6 +569,8 @@ class LabelPanel(QWidget):
                     lambda: self.opRequested.emit("keep_largest", value, 0))
         m.addAction("Remove small pieces…",
                     lambda: self.opRequested.emit("remove_small", value, 0))
+        m.addAction(f"Fill holes of {name} (Shift+H)",
+                    lambda: self.opRequested.emit("fill_holes", value, 0))
         merge = m.addMenu(f"Merge {name} into")
         for r in self.rows:
             if r.value != value:

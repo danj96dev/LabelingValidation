@@ -7,6 +7,8 @@ import math
 import numpy as np
 import SimpleITK as sitk
 
+from mivt_core.objects import Obj, ObjectSet, write_objects
+
 
 def sphere_mask(
     size: tuple[int, int, int] = (96, 96, 96),
@@ -245,6 +247,16 @@ required = false
 name = "lesion"
 required = false
 max_components = 1
+
+[labels.5]
+name = "landmark"
+required = false
+
+# Objects (masks/<case>.objects.json against reference/<case>.objects.json): a box around
+# the heart and the lesion, a landmark point at the top of each lung.
+[objects]
+match_iou = 0.7
+point_tolerance_px = 6.0
 """
 
 
@@ -347,8 +359,31 @@ def demo_2d(out_dir, n_cases: int = 6, seed: int = 0, images_only: bool = False)
         if not images_only:
             sitk.WriteImage(sitk.GetImageFromArray(ref), str(out / "reference" / f"{name}.png"))
             sitk.WriteImage(sitk.GetImageFromArray(pred), str(out / "masks" / f"{name}.png"))
+            for arr, folder in ((ref, "reference"), (pred, "masks")):
+                write_objects(_demo_objects(arr), out / folder / f"{name}.objects.json")
         paths.append(path)
     return paths
+
+
+def _demo_objects(labels: np.ndarray):
+    """Objects derived from a 2D label mask, so a mask defect shows in its objects too: a box
+    around the heart (3) and the lesion (4), a landmark (5) at the top of each lung (1, 2).
+    The demo images have no spacing and origin 0, so positions are pixel positions."""
+    objs = []
+    for lab in (3, 4):
+        ys, xs = np.nonzero(labels == lab)
+        if xs.size:
+            objs.append(Obj(id=str(len(objs) + 1), kind="box", label=lab, axis=2,
+                            points=[(xs.min() - 0.5, ys.min() - 0.5, 0.0),
+                                    (xs.max() + 0.5, ys.max() + 0.5, 0.0)]))
+    for lab in (1, 2):
+        ys, xs = np.nonzero(labels == lab)
+        if xs.size:
+            top = ys.min()
+            x = float(np.median(xs[ys == top]))
+            objs.append(Obj(id=str(len(objs) + 1), kind="point", label=5,
+                            points=[(round(x), float(top), 0.0)]))
+    return ObjectSet(objects=objs)
 
 
 def analytic_dice_offset_spheres(radius: float, offset: float) -> float:

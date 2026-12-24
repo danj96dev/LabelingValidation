@@ -21,7 +21,8 @@ def _cmd_verify(args) -> int:
     from mivt_core.providers import LocalProvider
     from mivt_core.schemas import VerificationResult
 
-    for path in (args.prediction, args.image, args.reference, args.profile):
+    for path in (args.prediction, args.image, args.reference, args.profile, args.objects,
+                 args.reference_objects):
         if path is not None and not Path(path).is_file() and not (
                 path == args.image and Path(path).is_dir()):
             print(f"error: no such file: {path}", file=sys.stderr)
@@ -33,7 +34,8 @@ def _cmd_verify(args) -> int:
         return 2
 
     req = verify_request(args.prediction, image=args.image, reference=args.reference,
-                         profile=args.profile)
+                         profile=args.profile, prediction_objects=args.objects,
+                         reference_objects=args.reference_objects)
     transfer = None
     if args.remote:
         import os
@@ -115,6 +117,26 @@ def _print_summary(result, out_path, report_path=None) -> None:
             hd95 = "n/a" if c.length("hd95") is None else f"{c.length('hd95'):.2f}"
             line += f"  dice {c.dice:.4f}  hd95 {hd95} {sp.length_unit}  nsd {c.nsd:.3f}"
         print(line)
+    for o in result.objects:
+        kinds = {"box": "boxes", "point": "points", "polygon": "polygons",
+                 "polyline": "polylines"}
+        kind = o.kind if o.n_pred == 1 else kinds[o.kind]
+        line = f"  [{o.label}] {o.name:<16} {o.n_pred:4d} {kind}"
+        if o.n_ref is not None:
+            line += f"  vs {o.n_ref} reference, {o.matched or 0} matched"
+            if o.precision is not None and o.recall is not None:
+                line += f"  precision {o.precision:.3f}  recall {o.recall:.3f}"
+            if o.mean_iou is not None:
+                line += f"  IoU {o.mean_iou:.3f}"
+            if o.mean_distance is not None:
+                line += f"  distance {o.mean_distance:.2f} {sp.length_unit}"
+        print(line)
+    for t in result.tags:
+        if t.scope == "case":
+            ref = f" (reference {t.reference or '-'})" if t.total else ""
+            print(f"  tag {t.name} = {t.prediction or '-'}{ref}")
+        else:
+            print(f"  tag {t.name}: {t.agree} of {t.total} matched objects agree")
     for f in result.findings:
         print(f"  {f.severity.upper():<7} {f.check}: {f.message}")
     if out_path:
@@ -154,6 +176,25 @@ def _cmd_project(args) -> int:
             print(f"{args.case}: saved {v.id} ({v.sha256[:12]})")
         elif args.action == "export":
             print(f"csv: {proj.export_csv(args.csv)}")
+            if args.objects:
+                from mivt_core.coco import export_objects_csv
+
+                print(f"objects: {export_objects_csv(proj, args.objects)}")
+        elif args.action == "tag":
+            proj.set_tag(args.name, args.values.split(","), args.scope)
+            values = ", ".join(proj.config.tags[args.name].values)
+            print(f"tag {args.name} ({args.scope}): {values}")
+        elif args.action in ("export-coco", "import-coco"):
+            from mivt_core.coco import export_coco, import_coco
+
+            if args.action == "export-coco":
+                summary = export_coco(proj, args.file, accepted_only=args.accepted)
+            else:
+                summary = import_coco(proj, args.file, author)
+            for line in summary.lines():
+                print(line)
+            if args.action == "export-coco":
+                print(f"coco: {args.file}")
         elif args.action == "compare":
             return _compare_versions(proj, args.case, args.old, args.new)
         elif args.action == "export-seg":
@@ -294,6 +335,10 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--image", help="intensity image the mask belongs to (grid check)")
     v.add_argument("--reference", help="reference label mask to compare against")
     v.add_argument("--profile", help="verification profile (TOML); default: no thresholds")
+    v.add_argument("--objects", help="boxes, points, polygons and tags drawn on the image "
+                                     "(.objects.json)")
+    v.add_argument("--reference-objects", help="reference objects to match against "
+                                               "(.objects.json)")
     v.add_argument("--out", help="write result JSON here")
     v.add_argument("--report", help="write a self-contained HTML report here")
     v.add_argument("--json", action="store_true", help="print result JSON instead of a summary")
@@ -356,6 +401,20 @@ def build_parser() -> argparse.ArgumentParser:
     pe = psub.add_parser("export", help="write a CSV with one row per case")
     pe.add_argument("folder")
     pe.add_argument("--csv", required=True, help="output CSV")
+    pe.add_argument("--objects", metavar="CSV", help="also write one row per object here")
+    pt = psub.add_parser("tag", help="define a tag (or replace its values)")
+    pt.add_argument("folder")
+    pt.add_argument("name", help="letters, digits, _ and -")
+    pt.add_argument("values", help="comma-separated values, e.g. good,blurry,artifact")
+    pt.add_argument("--scope", choices=("case", "object"), default="case",
+                    help="tag whole cases (default) or single objects")
+    pc = psub.add_parser("export-coco", help="objects of 2D cases as one COCO JSON file")
+    pc.add_argument("folder")
+    pc.add_argument("file", help="output .json")
+    pc.add_argument("--accepted", action="store_true", help="accepted cases only")
+    pc = psub.add_parser("import-coco", help="add a COCO file's annotations to 2D cases")
+    pc.add_argument("folder")
+    pc.add_argument("file", help="COCO .json; images match cases by file name")
     pc = psub.add_parser("compare", help="what changed per label between two versions of a case")
     pc.add_argument("folder")
     pc.add_argument("case")

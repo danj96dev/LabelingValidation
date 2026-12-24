@@ -26,6 +26,11 @@ required = true                  # default true: missing label is an error
 volume_ml = [800, 2500]
 max_components = 1
 dice_min = 0.95                  # overrides [defaults]
+
+[objects]                        # boxes, points, polygons; all optional, defaults shown
+match_iou = 0.5
+point_tolerance_mm = 5.0
+point_tolerance_px = 10.0
 ```
 
 ## Thresholds
@@ -58,6 +63,25 @@ Per label, besides the thresholds:
 
 - With `[labels.*]` present, labels in the data that are not in the map are **errors**, and so are missing labels with `required = true`.
 - With no `[labels.*]`, labels are taken from the data and named `label_N`. Nothing is required.
+
+## Objects
+
+How [objects](../usage/objects.md) are matched and judged. Limits apply to each label and kind that has
+reference objects.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `match_iou` | 0.5 | a box or polygon matches a reference one with at least this IoU |
+| `point_tolerance_mm` | 5.0 | a point matches a reference point this close |
+| `point_tolerance_px` | 10.0 | the same, for images without a pixel spacing |
+| `precision_min` | none | error below it. When set, a single extra object is a warning, not an error |
+| `recall_min` | none | error below it. When set, a single missed object is a warning, not an error |
+| `iou_min` | none | error when the mean IoU of the matches is below it |
+
+Without `precision_min` and `recall_min`, every object must match: each missed or extra object is an error.
+
+A label used only by objects (a landmark, say) belongs in the label map like any other. A required label counts
+as present when it is in the mask or among the objects.
 
 ## Verdict
 

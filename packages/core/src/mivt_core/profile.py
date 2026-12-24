@@ -50,6 +50,19 @@ class GeometryTolerance(_Model):
     affine_crosscheck_mm: float = Field(1e-2, description="SimpleITK vs NiBabel agreement")
 
 
+class ObjectRules(_Model):
+    """How boxes, polygons and points are matched and judged (see docs/reference/metrics.md,
+    "Objects"). Limits apply to each label and kind that has reference objects."""
+
+    match_iou: float = Field(0.5, gt=0, le=1, description="boxes and polygons: a match needs "
+                                                          "at least this IoU")
+    point_tolerance_mm: float = Field(5.0, gt=0, description="points: a match is this close")
+    point_tolerance_px: float = Field(10.0, gt=0, description="points, images without spacing")
+    precision_min: float | None = Field(None, ge=0, le=1)
+    recall_min: float | None = Field(None, ge=0, le=1)
+    iou_min: float | None = Field(None, ge=0, le=1, description="on the mean IoU of matches")
+
+
 class Profile(_Model):
     schema_version: Literal["1"] = PROFILE_SCHEMA_VERSION
     name: str = "default"
@@ -57,6 +70,7 @@ class Profile(_Model):
     nsd_tolerance_px: float = Field(2.0, gt=0, description="for images without a pixel spacing")
     geometry: GeometryTolerance = GeometryTolerance()
     defaults: Thresholds = Thresholds()
+    objects: ObjectRules = ObjectRules()
     labels: dict[int, LabelSpec] = Field(
         default_factory=dict, description="empty: labels are taken from the data, none required"
     )

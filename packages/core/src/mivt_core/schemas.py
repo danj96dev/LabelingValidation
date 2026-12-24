@@ -10,7 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-RESULT_SCHEMA_VERSION = "2"  # 2: 2D images and pixel units (`space`, *_px, area_mm2)
+RESULT_SCHEMA_VERSION = "3"  # 2: 2D images and pixel units (`space`, *_px, area_mm2)
+# 3: objects (boxes, points, polygons, polylines) and tags (`objects`, `tags`)
 
 Severity = Literal["info", "warning", "error"]
 
@@ -33,7 +34,7 @@ class Finding(_Model):
 
 
 class FileRef(_Model):
-    role: Literal["image", "prediction", "reference"]
+    role: Literal["image", "prediction", "reference", "prediction_objects", "reference_objects"]
     path: str
     sha256: str
     size_bytes: int
@@ -43,14 +44,14 @@ class LabelStats(_Model):
     voxels: int = Field(description="voxels, or pixels of a 2D image")
     volume_ml: float | None = Field(None, description="volumes only")
     area_mm2: float | None = Field(None, description="2D images with a known pixel spacing")
+    components: int
+    bbox_index: list[int] | None = Field(None, description="[x0, y0, z0, x1, y1, z1], inclusive")
 
     def size(self) -> float:
         """The label's size in the result's `Space.size_unit`."""
         if self.volume_ml is not None:
             return self.volume_ml
         return self.area_mm2 if self.area_mm2 is not None else float(self.voxels)
-    components: int
-    bbox_index: list[int] | None = Field(None, description="[x0, y0, z0, x1, y1, z1], inclusive")
 
 
 class ComparisonMetrics(_Model):
@@ -70,13 +71,13 @@ class ComparisonMetrics(_Model):
     hd95_px: float | None = None
     assd_px: float | None = None
     nsd_tolerance_px: float | None = None
+    hd_location_mm: list[float] | None = Field(
+        None, description="physical point (LPS mm) of the boundary voxel realising HD")
 
     def length(self, name: str) -> float | None:
         """A distance metric ("hd", "hd95", "assd") in whichever unit the result has."""
         mm = getattr(self, f"{name}_mm")
         return mm if mm is not None else getattr(self, f"{name}_px")
-    hd_location_mm: list[float] | None = Field(
-        None, description="physical point (LPS mm) of the boundary voxel realising HD")
 
 
 class LabelResult(_Model):
@@ -85,6 +86,35 @@ class LabelResult(_Model):
     prediction: LabelStats
     reference: LabelStats | None = None
     comparison: ComparisonMetrics | None = None
+
+
+class ObjectResult(_Model):
+    """Predicted vs reference objects of one label and kind. Without reference objects only
+    the counts are filled. Distances are in the result's `Space.length_unit`."""
+
+    label: int
+    name: str
+    kind: Literal["box", "point", "polygon", "polyline"]
+    n_pred: int
+    n_ref: int | None = None
+    matched: int | None = None
+    precision: float | None = None
+    recall: float | None = None
+    mean_iou: float | None = Field(None, description="boxes and polygons: mean IoU of matches")
+    mean_distance: float | None = Field(None, description="points: mean distance of matches")
+    max_distance: float | None = None
+
+
+class TagResult(_Model):
+    """A tag in the prediction vs the reference. Case tags: the two values. Object tags:
+    how many matched object pairs agree."""
+
+    name: str
+    scope: Literal["case", "object"]
+    prediction: str | None = None
+    reference: str | None = None
+    agree: int
+    total: int
 
 
 class Space(_Model):
@@ -120,10 +150,12 @@ class Provenance(_Model):
 
 
 class VerificationResult(_Model):
-    schema_version: Literal["1", "2"] = RESULT_SCHEMA_VERSION
+    schema_version: Literal["1", "2", "3"] = RESULT_SCHEMA_VERSION
     verdict: Literal["pass", "fail"]
     space: Space = Space()
     counts: dict[Severity, int]
     findings: list[Finding]
     labels: list[LabelResult]
+    objects: list[ObjectResult] = Field(default_factory=list)
+    tags: list[TagResult] = Field(default_factory=list)
     provenance: Provenance

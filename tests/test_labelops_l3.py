@@ -175,3 +175,37 @@ def test_compare_versions_cli(tmp_path, capsys):
     line2 = next(ln for ln in text.splitlines() if ln.strip().startswith("[2]"))
     assert line2.split()[-1] == "0.0000"
     assert cli(["project", "compare", str(tmp_path / "p"), cid, "v0001", "v0007"]) == 2
+
+
+@pytest.mark.req("EDT-16")
+def test_fill_holes_per_slice():
+    lab = np.zeros((5, 60, 60), np.uint8)
+    ring = disc(30, 30, 20) & ~disc(30, 30, 6)       # a hole in the middle
+    notch = disc(30, 30, 20) & ~disc(30, 50, 8)      # a bay open to the outside
+    for z in range(5):
+        lab[z][ring] = 1
+    lab[2][disc(30, 30, 20)] = 1
+    lab[2][~notch & disc(30, 30, 20)] = 0
+    lab[1][disc(30, 30, 3)] = 2                      # another label inside the hole
+    before = lab.copy()
+    c = L.fill_holes(lab, 1, plane_axis=2)           # axial: array axis 0
+    assert c is not None
+    for z in (0, 3, 4):                              # first and last slices count too
+        assert (lab[z][disc(30, 30, 20)] == 1).all()
+    assert (lab[1][disc(30, 30, 3)] == 2).all()      # kept: paint over is off
+    assert ((lab[1] == 1) == (disc(30, 30, 20) & ~disc(30, 30, 3))).all()
+    assert (lab[2] == before[2]).all()               # the open bay is not a hole
+    c.undo(lab)
+    assert (lab == before).all()
+
+    L.fill_holes(lab, 1, plane_axis=2, overwrite=True)
+    assert (lab[1][disc(30, 30, 3)] == 1).all()
+    assert L.fill_holes(lab, 1, plane_axis=2) is None   # nothing left to fill
+    assert L.fill_holes(before.copy(), 1, plane_axis=2, locked={1}) is None
+    # sagittal planes: the ring's hole is open at the first and last slice, but the bay in
+    # slice 2 is closed by slices 1 and 3, so only the bay fills
+    sag = before.copy()
+    L.fill_holes(sag, 1, plane_axis=0)
+    changed = np.argwhere(sag != before)
+    assert len(changed) and set(changed[:, 0]) == {2}
+    assert (disc(30, 50, 8)[changed[:, 1], changed[:, 2]]).all()  # inside the bay only

@@ -6,6 +6,8 @@ bypassed, so stray keys like 'q' or 'e' can never close a render window):
   wheel             step slice                  Ctrl+wheel   zoom
   middle drag       pan
 In Label mode with a paint tool, left drag paints instead and Shift+left moves the crosshair.
+With an object tool (box, point, polygon, polyline) a left click or drag draws; with the
+pointer, a press on an object selects and drags it (see objects_ui).
 """
 
 from __future__ import annotations
@@ -22,8 +24,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 from vtkmodules.util.numpy_support import numpy_to_vtk
-from vtkmodules.vtkCommonCore import VTK_FONT_FILE, vtkLookupTable
-from vtkmodules.vtkCommonDataModel import vtkImageData, vtkPolyData
+from vtkmodules.vtkCommonCore import VTK_FONT_FILE, vtkLookupTable, vtkPoints, vtkUnsignedCharArray
+from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkImageData, vtkPolyData
 from vtkmodules.vtkFiltersCore import vtkPolyDataNormals, vtkWindowedSincPolyDataFilter
 from vtkmodules.vtkFiltersGeneral import vtkDiscreteFlyingEdges3D
 from vtkmodules.vtkFiltersSources import vtkLineSource, vtkRegularPolygonSource, vtkSphereSource
@@ -41,6 +43,8 @@ from mivt_desktop import data as D
 from mivt_desktop import theme
 
 AXIS_NAMES = {0: "Sagittal", 1: "Coronal", 2: "Axial"}
+OBJECT_TOOLS = ("box", "point", "polygon", "polyline")
+PICK_PX = 6  # how close (screen pixels) a press must be to an object or handle
 # Radiological convention in LPS space: direction of projection and view-up per axis.
 _CAMERA = {2: ((0, 0, 1), (0, -1, 0)), 1: ((0, 1, 0), (0, 0, 1)), 0: ((-1, 0, 0), (0, 0, 1))}
 # Edge letters: left, right, top, bottom.
@@ -155,6 +159,10 @@ class SliceView(_View):
     strokeMoved = Signal(int, tuple)
     strokeEnded = Signal(int)
     filled = Signal(int, tuple)         # click with a click tool (fill, grow)
+    objPressed = Signal(int, tuple)     # object tools, or the pointer on an object
+    objDragged = Signal(int, tuple)
+    objReleased = Signal(int, tuple)
+    objFinished = Signal(int)           # double click: finish a polygon or polyline
 
     def __init__(self, axis: int, parent=None):
         super().__init__(parent)
@@ -209,6 +217,23 @@ class SliceView(_View):
         self._ring.GetProperty().SetLineWidth(1.5)
         self._ring.SetVisibility(False)
         self._ring_mm = 0.0
+        # Objects: thin lines, the selected object bold, and its handles as filled squares.
+        self._obj = {k: vtkPolyData() for k in ("thin", "bold", "handles")}
+        self._obj_actors = {}
+        for k, poly in self._obj.items():
+            m = vtkPolyDataMapper()
+            m.SetInputData(poly)
+            m.SetColorModeToDirectScalars()
+            m.SetScalarModeToUseCellData()
+            a = vtkActor()
+            a.SetMapper(m)
+            a.GetProperty().LightingOff()
+            a.GetProperty().SetLineWidth({"thin": 1.5, "bold": 2.5, "handles": 1.0}[k])
+            self._obj_actors[k] = a
+        self._obj_items: list[dict] = []
+        self._obj_handles: list[tuple] = []
+        self.hit = None                 # set by the object editor: (axis, p, tol_mm) -> bool
+        self._obj_drag = False
 
     def _text(self) -> vtkTextActor:
         t = vtkTextActor()
@@ -227,6 +252,8 @@ class SliceView(_View):
             for a in self._line_actors:
                 self.renderer.AddActor(a)
             self.renderer.AddActor(self._ring)
+            for a in self._obj_actors.values():
+                self.renderer.AddActor(a)
             self._has_data = True
         cam = self.renderer.GetActiveCamera()
         cam.ParallelProjectionOn()
@@ -262,6 +289,7 @@ class SliceView(_View):
         cam.SetParallelScale(max(vert / 2, horiz / 2 * h / w) * 1.04)
         self.renderer.ResetCameraClippingRange()
         self.set_position(self._position if self._position != (0, 0, 0) else c)
+        self._build_objects()
 
     # --- position -----------------------------------------------------------------------------
     def set_position(self, p_mm):
@@ -290,6 +318,7 @@ class SliceView(_View):
             p1[a], p2[a] = x0, max(x0, x1)  # degenerate when the point sits at an edge
             src.SetPoint1(*(v + n for v, n in zip(p1, nudge, strict=True)))
             src.SetPoint2(*(v + n for v, n in zip(p2, nudge, strict=True)))
+        self._build_objects()
         idx = self.data.to_index(p_mm)[self.axis]
         n = self.data.shape_xyz[self.axis]
         name = "xyz"[self.axis]
@@ -312,6 +341,7 @@ class SliceView(_View):
             self._ring.SetVisibility(False)
         self.setCursor(Qt.CursorShape.ArrowCursor if tool == "pointer"
                        else Qt.CursorShape.CrossCursor)
+        self._obj_drag = False
 
     def _move_ring(self, p_mm) -> None:
         if not self._ring_mm or self.data is None:
@@ -326,6 +356,83 @@ class SliceView(_View):
             self._ring.SetVisibility(False)
             self.render()
         super().leaveEvent(ev)
+
+    # --- objects ------------------------------------------------------------------------------
+    def px_mm(self) -> float:
+        """World length of one screen pixel."""
+        return self.renderer.GetActiveCamera().GetParallelScale() * 2 / max(self.height(), 1)
+
+    def set_objects(self, items: list[dict], handles: list[tuple] = ()):
+        """Draw objects in this slice. Each item: `pts` (LPS mm), `closed`, `color` (hex),
+        `marker` (a point: drawn as a cross), `bold` (selected or being drawn). `handles`:
+        positions to draw as small squares (the selected object's vertices)."""
+        self._obj_items = list(items)
+        self._obj_handles = list(handles)
+        self._build_objects()
+
+    def _build_objects(self):
+        if not self._has_data:
+            return
+        d, _ = _CAMERA[self.axis]
+        depth = self._position[self.axis]
+        others = [a for a in (0, 1, 2) if a != self.axis]
+        unit = self.px_mm()
+
+        def place(p, lift=0.6):
+            q = list(p)
+            q[self.axis] = depth
+            return [v - di * lift for v, di in zip(q, d, strict=True)]
+
+        def offset(p, du, dv):
+            q = list(p)
+            q[others[0]] += du * unit
+            q[others[1]] += dv * unit
+            return q
+
+        built = {k: (vtkPoints(), vtkCellArray(), vtkCellArray(), []) for k in self._obj}
+        for it in self._obj_items:
+            # points are always drawn bold: a few pixels must stay visible on any image
+            pts, lines, polys, cols = built["bold" if it.get("bold") or it.get("marker")
+                                           else "thin"]
+            rgb = tuple(int(c * 255) for c in _rgb(it["color"]))
+            if it.get("marker"):
+                c = place(it["pts"][0])
+                for a, b in (((-9, 0), (-4, 0)), ((4, 0), (9, 0)), ((0, -9), (0, -4)),
+                             ((0, 4), (0, 9))):
+                    i = pts.InsertNextPoint(*offset(c, *a))
+                    pts.InsertNextPoint(*offset(c, *b))
+                    lines.InsertNextCell(2, (i, i + 1))
+                    cols.append(rgb)
+                ring = [(-3, -3), (3, -3), (3, 3), (-3, 3)] if not it.get("bold") else \
+                    [(-4, -4), (4, -4), (4, 4), (-4, 4)]
+                ids = [pts.InsertNextPoint(*offset(c, *o)) for o in ring]
+                lines.InsertNextCell(5, (*ids, ids[0]))
+                cols.append(rgb)
+                continue
+            ids = [pts.InsertNextPoint(*place(p)) for p in it["pts"]]
+            if it.get("closed") and len(ids) > 2:
+                ids.append(ids[0])
+            if len(ids) > 1:
+                lines.InsertNextCell(len(ids), ids)
+                cols.append(rgb)
+        pts, lines, polys, cols = built["handles"]
+        for h in self._obj_handles:
+            c = place(h, 0.8)
+            ids = [pts.InsertNextPoint(*offset(c, *o))
+                   for o in ((-3, -3), (3, -3), (3, 3), (-3, 3))]
+            polys.InsertNextCell(4, ids)
+            cols.append((230, 237, 243))
+        for k, (pts, lines, polys, cols) in built.items():
+            poly = self._obj[k]
+            poly.SetPoints(pts)
+            poly.SetLines(lines)
+            poly.SetPolys(polys)
+            arr = vtkUnsignedCharArray()
+            arr.SetNumberOfComponents(3)
+            for c in cols:
+                arr.InsertNextTuple3(*c)
+            poly.GetCellData().SetScalars(arr)
+            poly.Modified()
 
     def set_crosshair_visible(self, on: bool):
         for a in self._line_actors:
@@ -380,7 +487,13 @@ class SliceView(_View):
         self._last = ev.position()
         if ev.button() == Qt.MouseButton.LeftButton and self.data is not None:
             p = self._world(ev.position().x(), ev.position().y())
-            if self._paints(ev) and self.tool in ("fill", "grow"):
+            shift = bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            if not shift and (self.tool in OBJECT_TOOLS or (
+                    self.tool == "pointer" and self.hit is not None
+                    and self.hit(self.axis, p, PICK_PX * self.px_mm()))):
+                self._obj_drag = True
+                self.objPressed.emit(self.axis, p)
+            elif self._paints(ev) and self.tool in ("fill", "grow"):
                 self.filled.emit(self.axis, p)
                 self._button = None
             elif self._paints(ev):
@@ -400,7 +513,9 @@ class SliceView(_View):
         dx, dy = pos.x() - self._last.x(), pos.y() - self._last.y()
         self._last = pos
         if self._button == Qt.MouseButton.LeftButton and self.data is not None:
-            if self._stroking:
+            if self._obj_drag:
+                self.objDragged.emit(self.axis, self._world(pos.x(), pos.y()))
+            elif self._stroking:
                 self.strokeMoved.emit(self.axis, self._world(pos.x(), pos.y()))
             else:
                 self.picked.emit(self._world(pos.x(), pos.y()))
@@ -418,11 +533,26 @@ class SliceView(_View):
 
     def mouseReleaseEvent(self, ev):
         self._button = None
+        if self._obj_drag:
+            self._obj_drag = False
+            if self.data is not None:
+                self.objReleased.emit(self.axis, self._world(ev.position().x(),
+                                                             ev.position().y()))
         if self._stroking:
             self._stroking = False
             self.strokeEnded.emit(self.axis)
 
     def mouseDoubleClickEvent(self, ev):
+        if self.tool in ("polygon", "polyline"):
+            self.objFinished.emit(self.axis)
+            return
+        if self.tool in OBJECT_TOOLS:
+            self.mousePressEvent(ev)
+            return
+        if self.tool == "pointer" and self.hit is not None and self.data is not None and \
+                self.hit(self.axis, self._world(ev.position().x(), ev.position().y()),
+                         PICK_PX * self.px_mm()):
+            return  # a double click on an object is no view reset
         if self.tool != "pointer":  # a quick second dab, not a view reset
             self.mousePressEvent(ev)
             return
@@ -437,6 +567,7 @@ class SliceView(_View):
             cam = self.renderer.GetActiveCamera()
             cam.SetParallelScale(cam.GetParallelScale() * (0.9 if delta > 0 else 1 / 0.9))
             self.set_position(self._position)  # keep the crosshair gap constant on screen
+            self._build_objects()              # point markers keep their screen size
             self.render()
         else:
             self.sliceStep.emit(self.axis, 1 if delta > 0 else -1)
