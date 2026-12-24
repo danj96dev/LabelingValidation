@@ -6,7 +6,8 @@ anything else starts the desktop app.
 
 import sys
 
-CLI_COMMANDS = {"verify", "report", "project", "dicom", "demo-data", "selfcheck", "--version"}
+CLI_COMMANDS = {"verify", "report", "predict", "project", "dicom", "demo-data", "selfcheck",
+                "--version"}
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] in CLI_COMMANDS:

@@ -1,6 +1,6 @@
 # 0002: PyTorch packaging
 
-**Status:** Proposed (2026-12-22). To be decided by measurement before any inference work.
+**Status:** Accepted (2026-12-24): option 3, ONNX Runtime, for local inference. Proposed 2026-12-22.
 
 ## Context
 Bundling torch is technically possible with Nuitka. The cost is size: CPU-only builds add a few hundred MB, and
@@ -17,3 +17,17 @@ Basic inspection and verification must not depend on torch.
 Keep torch out of the base build (it is already in the Nuitka `--nofollow-import-to` list). Before inference work starts,
 build a torch variant and record size, build time, startup time and CUDA compatibility on the
 [build page](../build.md). Then choose between options 1 and 2.
+
+## Decision (2026-12-24)
+
+**ONNX Runtime in the app; torch nowhere in it.** Measured before deciding: onnxruntime 1.32 (MIT) installs
+51 MB with three small dependencies (flatbuffers, protobuf, packaging), runs on CPU on every platform, and loads
+any model exported to ONNX, which PyTorch, TensorFlow and nnU-Net can all produce. A CPU torch would add a few
+hundred MB, a CUDA one several GB, and the build would have to match the user's driver.
+
+- Customers bring their own models, exported to ONNX, with a small `model.toml` that says how to feed the
+  model. mivt ships no trained model, so there is no model licence to manage.
+- Models that need a GPU or torch run on a server, behind the same job operation (`segmentation.predict`),
+  when that is built (L8). Options 1 and 2 stay possible then.
+- Interactive models (click-to-segment) wait for a concrete model choice by the user; the same runtime will
+  run them.

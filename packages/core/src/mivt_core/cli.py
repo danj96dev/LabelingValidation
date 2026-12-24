@@ -181,6 +181,13 @@ def _cmd_project(args) -> int:
                 from mivt_core.coco import export_objects_csv
 
                 print(f"objects: {export_objects_csv(proj, args.objects)}")
+        elif args.action == "prelabel":
+            targets = args.case or [c.id for c in proj.cases if not c.versions]
+            if not targets:
+                print("every case has a version; name cases with --case to pre-label them anyway")
+            for cid in targets:
+                v = proj.prelabel(cid, args.model, author)
+                print(f"{cid}: {v.id}  {v.note}")
         elif args.action == "series":
             from mivt_core.dicom import list_series
 
@@ -334,9 +341,28 @@ def _cmd_dicom(args) -> int:
     return 0
 
 
-def _cmd_demo(args) -> int:
-    from mivt_core.phantoms import demo_2d, demo_case, demo_dataset
+def _cmd_predict(args) -> int:
+    from mivt_core.predict import predict
 
+    try:
+        res = predict(args.image, args.model, args.out, series_uid=args.series_uid)
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"{res['model_name']} ({res['model']}), {res['seconds']} s -> {res['out']}")
+    for name, n in res["voxels"].items():
+        print(f"  {name:<20} {n} voxels")
+    return 0
+
+
+def _cmd_demo(args) -> int:
+    from mivt_core.phantoms import demo_2d, demo_case, demo_dataset, write_demo_model
+
+    if args.model:
+        write_demo_model(args.out)
+        print(f"demo model in {args.out} (threshold and majority vote; not a trained network). "
+              f"Try: mivt project prelabel PROJECT --model {args.out}")
+        return 0
     if args.two_d:
         paths = demo_2d(args.out, n_cases=args.cases or 6, images_only=args.images_only)
         print(f"{len(paths)} 2D images in {args.out} (open the folder in the desktop app)")
@@ -390,6 +416,13 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("-v", "--verbose", action="store_true", help="print worker logs on failure")
     v.set_defaults(fn=_cmd_verify)
 
+    m = sub.add_parser("predict", help="pre-label an image with a model (ONNX + model.toml)")
+    m.add_argument("image", help="image file or DICOM folder")
+    m.add_argument("--model", required=True, help="model folder (model.onnx + model.toml)")
+    m.add_argument("--out", required=True, help="mask to write (.nii.gz, or .png for 2D)")
+    m.add_argument("--series-uid", help="when the image is a DICOM folder with several series")
+    m.set_defaults(fn=_cmd_predict)
+
     r = sub.add_parser("report", help="render the HTML report for a result JSON")
     r.add_argument("result", help="result JSON from `mivt verify --out`")
     r.add_argument("-o", "--out", help="output HTML (default: next to the JSON)")
@@ -441,6 +474,11 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("folder")
     pe.add_argument("--csv", required=True, help="output CSV")
     pe.add_argument("--objects", metavar="CSV", help="also write one row per object here")
+    pp = psub.add_parser("prelabel", help="run a model (ONNX) on every case without a version")
+    pp.add_argument("folder")
+    pp.add_argument("--model", required=True, help="model folder (model.onnx + model.toml)")
+    pp.add_argument("--case", action="append",
+                    help="pre-label this case (repeatable), even if it has versions")
     ps = psub.add_parser("series", help="list a case's DICOM series, or choose one")
     ps.add_argument("folder")
     ps.add_argument("case")
@@ -513,6 +551,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --cases: write each image as a synthetic DICOM CT series")
     d.add_argument("--images-only", action="store_true",
                    help="with --cases: images only, no masks or profile (to label from scratch)")
+    d.add_argument("--model", action="store_true",
+                   help="write the demo pre-label model (for --dicom or plain demo data)")
     d.add_argument("--2d", dest="two_d", action="store_true",
                    help="a folder of 2D images (PNG radiographs, JPEG photos) with PNG masks")
     d.set_defaults(fn=_cmd_demo)

@@ -312,6 +312,6 @@ mivt project compare ct-labels case_001 v0001 v0003
 | Ctrl+S | save as a new version |
 | Ctrl+Enter | submit for review |
 | J / K | next / previous case (asks first if there are unsaved edits) |
-| Esc | stop drawing an object, clear the selection, stop comparing versions |
+| Esc | stop drawing an object, clear the selection, stop pre-labelling after the current case, stop comparing versions |
 
 In Review mode, **1 2 3** switch the overlay mode and **[ ]** change the overlay opacity, as before.

@@ -111,6 +111,41 @@ class _LoadTask(QRunnable):
             pass
 
 
+class _PrelabelSignals(QObject):
+    progress = Signal(str, int, int, float)   # case id, number, of, fraction
+    saved = Signal(str, str)                  # case id, version note
+    failed = Signal(str, str)                 # case id, message
+    finished = Signal(bool)                   # cancelled
+
+
+class _PrelabelTask(QRunnable):
+    """Run a model on cases one after the other, each saved as a version. Works on its own
+    Project instance, so the window's stays untouched until it reloads."""
+
+    def __init__(self, folder: Path, model: str, cases: list[str], author: str):
+        super().__init__()
+        self.folder, self.model, self.cases, self.author = folder, model, cases, author
+        self.signals = _PrelabelSignals()
+        self.cancelled = False
+
+    def run(self):
+        try:
+            proj = Project.open(self.folder)
+            for i, cid in enumerate(self.cases, 1):
+                if self.cancelled:
+                    break
+                try:
+                    v = proj.prelabel(cid, self.model, self.author, progress=lambda f, m, c=cid,
+                                      n=i: self.signals.progress.emit(c, n, len(self.cases), f))
+                except (ProjectError, OSError, ValueError) as exc:
+                    self.signals.failed.emit(cid, str(exc))
+                    continue
+                self.signals.saved.emit(cid, v.note)
+            self.signals.finished.emit(self.cancelled)
+        except RuntimeError:  # the window closed meanwhile
+            pass
+
+
 class _SurfaceTask(QRunnable):
     """Rebuild the 3D surfaces of edited labels off the UI thread."""
 
@@ -130,6 +165,7 @@ class _SurfaceTask(QRunnable):
 
 class MainWindow(QMainWindow):
     caseShown = Signal(str)
+    prelabelDone = Signal()
 
     def __init__(self, tokens: theme.Tokens = theme.GRAPHITE, location: Location | None = None):
         super().__init__()
@@ -151,6 +187,7 @@ class MainWindow(QMainWindow):
         self.window_level: tuple[float, float] | None = None
         self._wl_kind: tuple | None = None      # (colour, dims) the window was set for
         self._ct = False                        # the current image is in Hounsfield units
+        self._prelabel: _PrelabelTask | None = None   # pre-labels running in the background
         self.mode = "agreement"
         self.overlay_on = True
         self.opacity = 0.45
@@ -667,6 +704,8 @@ class MainWindow(QMainWindow):
             act(m, "Find label", self.label_panel.focus_search, ["/"]),
             act(m, "Add label…", self.add_label),
         ]
+        m.addSeparator()
+        self.label_actions.append(act(m, "Pre-label with model…", self.prelabel_dialog))
 
         m = mb.addMenu("&Verify")
         act(m, "Verify case", self.verify_current, ["V"])
@@ -853,6 +892,7 @@ class MainWindow(QMainWindow):
             self.go_to(target)
         else:
             self.queue.set_current(self.index)
+            self._refresh_label_panel()  # the schema may have changed on disk
         self._refresh_review()
         self.statusBar().showMessage(f"Project reloaded · {len(changed)} case(s) changed.", 4000)
 
@@ -1784,10 +1824,90 @@ class MainWindow(QMainWindow):
     def _escape(self):
         if self.objects.cancel():
             return
+        if self._prelabel is not None:
+            self._prelabel.cancelled = True
+            self.statusBar().showMessage("Pre-labelling stops after this case.", 4000)
+            return
         if self._compare is not None:
             self.end_compare()
         else:
             self.jobs.cancel()
+
+    # ============================================================== pre-labels
+    def prelabel_dialog(self, folder: str | None = None):
+        """Choose a model folder (asks unless given), then this case or every case without a
+        version."""
+        from mivt_core.predict import load_card
+
+        if self.project is None or self._prelabel is not None:
+            return
+        settings = QSettings("mivt", "mivt")
+        if folder is None:
+            folder = QFileDialog.getExistingDirectory(
+                self, "Model folder (model.onnx + model.toml)",
+                str(settings.value("prelabel/model", "")))
+        if not folder:
+            return
+        try:
+            card, _ = load_card(folder)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Pre-label with model", str(exc))
+            return
+        settings.setValue("prelabel/model", folder)
+        todo = [c.id for c in self.project.cases if not c.versions]
+        current = self.cases[self.index].id if 0 <= self.index < len(self.cases) else None
+        box = QMessageBox(self)
+        box.setWindowTitle("Pre-label with model")
+        box.setText(f"{card.name} ({card.tag})")
+        box.setInformativeText(
+            "Each pre-label is saved as a version, to correct like any other. Labels: "
+            + ", ".join(card.labels.values()) + ".")
+        b_all = box.addButton(f"All {len(todo)} cases without a version",
+                              QMessageBox.ButtonRole.AcceptRole)
+        b_all.setEnabled(bool(todo))
+        b_one = box.addButton(f"This case ({current})", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is b_all:
+            self.prelabel(folder, todo)
+        elif box.clickedButton() is b_one and current is not None:
+            self.prelabel(folder, [current])
+
+    def prelabel(self, model: str, cases: list[str]) -> None:
+        """Pre-label `cases` in the background; the queue and views follow as they finish."""
+        if self.project is None or self._prelabel is not None or not cases:
+            return
+        if not self._confirm_leave():
+            return
+        task = _PrelabelTask(self.project.folder, model, cases, self.author)
+        task.signals.progress.connect(self._prelabel_progress)
+        task.signals.saved.connect(self._prelabel_saved)
+        task.signals.failed.connect(self._prelabel_failed)
+        task.signals.finished.connect(self._prelabel_finished)
+        self._prelabel = task
+        self._prelabel_log: list[str] = []
+        self.pool.start(task)
+
+    def _prelabel_progress(self, cid: str, n: int, total: int, fraction: float):
+        self.statusBar().showMessage(
+            f"Pre-labelling {cid} ({n} of {total}) · {fraction:.0%} · Esc stops", 0)
+
+    def _prelabel_saved(self, cid: str, note: str):
+        if self.edit is None or not self.edit.dirty:  # never prompt in the middle of a run
+            self.reload_project()
+
+    def _prelabel_failed(self, cid: str, message: str):
+        self._prelabel_log.append(f"{cid}: {message}")
+
+    def _prelabel_finished(self, cancelled: bool):
+        self._prelabel = None
+        self.reload_project()
+        failed = self._prelabel_log
+        msg = "Pre-labelling stopped." if cancelled else "Pre-labelling done."
+        if failed:
+            self._inform("Pre-label with model", msg + "\n\n" + "\n".join(failed))
+        self.statusBar().showMessage(msg + (f" {len(failed)} failed." if failed else ""), 6000)
+        self.prelabelDone.emit()
 
     def compare_previous(self):
         c = self._project_case()

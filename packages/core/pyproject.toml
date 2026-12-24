@@ -12,6 +12,7 @@ dependencies = [
     "pydicom>=3.0",
     "highdicom>=0.25",
     "dicognito>=0.17",
+    "onnxruntime>=1.20",
 ]
 
 [project.scripts]

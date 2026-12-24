@@ -12,7 +12,9 @@ SEG, RT Structure Sets come in, and projects export pseudonymised series plus SE
 with sizes and distances in pixels when there is no pixel spacing; see [2D images](docs/usage/images-2d.md).
 **Objects and tags:** boxes, points, polygons and polylines, case and object tags, verified against reference objects
 and exchanged as COCO; see [Boxes, points and tags](docs/usage/objects.md).
-**In development:** RTSTRUCT and model pre-labels. See the [labeling plan](docs/architecture/labeling-plan.md).
+**Pre-labels:** a segmentation model exported to ONNX runs on this computer and saves its result as each case's
+first version, to correct; see [Pre-label with a model](docs/usage/prelabel.md).
+**In development:** multi-user work and server-side models. See the [labeling plan](docs/architecture/labeling-plan.md).
 
 > Research and engineering QA only. **Not for diagnostic use.** `mivt` is a working name.
 

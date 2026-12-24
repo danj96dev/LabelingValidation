@@ -1,7 +1,7 @@
 """Record the short animated clips of the usage guides (animated WebP, no new dependency).
 
 Usage:  uv run python build/docs/guide_clips.py
-            [verify|paint|grow|compare|review|images|objects|chest-ct|all]
+            [verify|paint|grow|compare|review|images|objects|prelabel|chest-ct|all]
 
 Each clip drives the real desktop app through one workflow on synthetic data (chest-ct: on a
 real public chest CT, see guide_screenshots.py), the way a person would: the pointer glides to
@@ -35,6 +35,7 @@ from guide_screenshots import (
     seed_chest_ct,
     seed_images_project,
     seed_objects_project,
+    seed_prelabel_project,
     seed_project,
 )
 from PIL import Image, ImageDraw, ImageFont
@@ -585,6 +586,45 @@ class ChestCtClip(ClipSession):
         yield 1500
 
 
+class PrelabelClip(ClipSession):
+    """prelabel.md: run the demo model over every unlabelled case, then step through them."""
+
+    name = "c09-prelabel"
+
+    def choose_all(self):
+        d = self.app.activeModalWidget()
+        b = next(b for b in d.buttons() if b.text().startswith("All "))
+        q = b.mapToGlobal(b.rect().center()) - self.win.mapToGlobal(QPoint(0, 0))
+        self.rec.glide((q.x(), q.y()), 600)  # the dialog is its own window
+        QTimer.singleShot(900, lambda: (self.rec.click_ring(), b.click()))
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("case_001"))
+        yield
+        w.set_ui_mode("label")
+        self.rec.start()
+        yield 900
+        model = str(self.data.parent / "models" / "demo-threshold")
+        self.rec.key("Label menu", "Pre-label with model…", seconds=1.4)
+        yield 900
+        QTimer.singleShot(500, self.choose_all)
+        w.prelabel_dialog(model)
+        self.until(lambda: w._prelabel is None and w.current is not None
+                   and w.current.data.ref.prediction is not None)
+        yield
+        yield 1200
+        for i in (2, 3):
+            yield from self.press("J", "next case", lambda: w.step_case(1), wait=300)
+            self.until(self.case_shown(f"case_00{i}"))
+            yield
+            yield 1300
+        yield from self.glide(self.at(w.review), 700)
+        yield 1500
+
+
 def seed_compare_project(root: Path):
     """Two cases whose predictions are imported as v0001."""
     from mivt_core.project import Project
@@ -655,6 +695,8 @@ def run(kind: str) -> int:
         s = ReviewClip(app, win, seed_project(root))
     elif kind == "objects":
         s = ObjectsClip(app, win, seed_objects_project(root))
+    elif kind == "prelabel":
+        s = PrelabelClip(app, win, seed_prelabel_project(root))
     elif kind == "chest-ct":
         s = ChestCtClip(app, win, seed_chest_ct(root))
     else:
@@ -665,7 +707,8 @@ def run(kind: str) -> int:
 
 def main() -> int:
     kind = sys.argv[1] if len(sys.argv) > 1 else "all"
-    kinds = (["verify", "paint", "grow", "compare", "review", "images", "objects"]
+    kinds = (["verify", "paint", "grow", "compare", "review", "images", "objects",
+              "prelabel"]
              if kind == "all"
              else [kind])
     if kind == "all" and CHEST_CT.is_dir():

@@ -166,6 +166,19 @@ def _verify_case(req: JobRequest, ctx: Context) -> dict:
     return json.loads(result.model_dump_json())
 
 
+def _predict(req: JobRequest, ctx: Context) -> dict:
+    from mivt_core.predict import predict
+
+    out = req.config.get("out")
+    if not out:
+        raise ValueError("segmentation.predict needs config.out: where to write the mask")
+    image = req.inputs["image"]
+    res = predict(image.path, req.inputs["model"].path, out, series_uid=image.series_uid,
+                  progress=lambda f, m: ctx.progress(f, m))
+    res["provider"] = ctx.provider
+    return res
+
+
 def _sleep(req: JobRequest, ctx: Context) -> dict:
     import time
 
@@ -193,6 +206,21 @@ VERIFY = register(Operation(
         implementation="mivt_core.verify.verify_case",
     ),
     _verify_case,
+))
+
+PREDICT = register(Operation(
+    OperationDescriptor(
+        id="segmentation.predict", version="1", title="Pre-label an image with a model",
+        inputs={
+            "image": InputSpec(description="image (file or DICOM folder)"),
+            "model": InputSpec(description="model folder or its model.toml (ONNX model)"),
+        },
+        config_schema={"type": "object", "required": ["out"],
+                       "properties": {"out": {"type": "string",
+                                              "description": "mask to write"}}},
+        implementation="mivt_core.predict.predict",
+    ),
+    _predict,
 ))
 
 register(Operation(

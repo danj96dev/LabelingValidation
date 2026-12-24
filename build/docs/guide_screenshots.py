@@ -1,7 +1,7 @@
 """Regenerate the screenshots of the usage guides.
 
 Usage:  uv run python build/docs/guide_screenshots.py
-            [walkthrough|review|dicom|label|images|objects|chest-ct|all]
+            [walkthrough|review|dicom|label|images|objects|prelabel|chest-ct|all]
 
 walkthrough: docs/usage/walkthrough.md (docs/assets/guide/*.png)
 review:      docs/usage/projects.md (docs/assets/guide/projects/*.png)
@@ -9,6 +9,8 @@ dicom:       docs/usage/dicom.md (docs/assets/guide/dicom/*.png), synthetic DICO
 label:       docs/usage/labeling.md (docs/assets/guide/label/*.png), synthetic DICOM only
 images:      docs/usage/images-2d.md (docs/assets/guide/images/*.png), synthetic 2D images
 objects:     docs/usage/objects.md (docs/assets/guide/objects/*.png), synthetic 2D images
+prelabel:    docs/usage/prelabel.md (docs/assets/guide/prelabel/*.png), synthetic CT and
+             the built-in demo model
 chest-ct:    docs/usage/chest-ct.md (docs/assets/guide/chest-ct/*.png), a real public chest CT
              (NLST, CC BY 4.0) from sample_data/ct-lung-screening-nlst-series. sample_data/ is
              not in the repository: without it this flow is skipped. The app never shows patient
@@ -836,6 +838,44 @@ class ChestCtSession(Session):
         yield
 
 
+class PrelabelSession(Session):
+    """Pre-labels (L7): a project of unlabelled cases, the demo model run over all of them in
+    the background, then each pre-label in the queue and history, ready to correct."""
+
+    def script(self):
+        w = self.win
+        self.as_user("annotator")
+        w.open_folder(self.data)
+        self.until(self.case_shown("case_001"))
+        yield
+        w.set_ui_mode("label")
+        yield
+        self.shot("p01-unlabelled")
+        yield
+        QTimer.singleShot(400, lambda: self.modal("p02-scope"))
+        w.prelabel_dialog(str(self.model))
+        yield
+        todo = [c.id for c in w.project.cases if not c.versions]
+        w.prelabel(str(self.model), todo)
+        sb = w.statusBar()
+        self.until(lambda: "Pre-labelling case_002" in sb.currentMessage())
+        yield 0
+        self.shot("p03-progress", sb, height=sb.height())
+        self.until(lambda: w._prelabel is None and w.current is not None
+                   and w.current.data.ref.prediction is not None)
+        yield
+        w.go_to(1)
+        self.until(self.case_shown("case_002"))
+        yield
+        self.shot("p04-prelabelled")
+        self.shot("p05-history", w.review)
+        yield
+
+    @property
+    def model(self) -> Path:
+        return self.data.parent / "models" / "demo-threshold"
+
+
 def seed_objects_project(root: Path) -> Path:
     from mivt_core.project import Project
 
@@ -845,6 +885,18 @@ def seed_objects_project(root: Path) -> Path:
     proj.set_tag("quality", ["good", "blurry", "artifact"])
     proj.set_tag("grade", ["1", "2", "3"], scope="object")
     proj.import_predictions("annotator")
+    return proj.folder
+
+
+def seed_prelabel_project(root: Path) -> Path:
+    """Unlabelled synthetic CT cases in a project, and the demo model next to it."""
+    from mivt_core.phantoms import write_demo_model
+    from mivt_core.project import Project
+
+    data = root / "scans"
+    demo_dataset(data, n_cases=6, images_only=True)
+    proj = Project.create(root / "ct-prelabel", data)
+    write_demo_model(root / "models" / "demo-threshold")
     return proj.folder
 
 
@@ -969,6 +1021,10 @@ def run(kind: str) -> int:
         OUT = ROOT / "docs" / "assets" / "guide" / "objects"
         OUT.mkdir(parents=True, exist_ok=True)
         s = ObjectsSession(app, win, seed_objects_project(root))
+    elif kind == "prelabel":
+        OUT = ROOT / "docs" / "assets" / "guide" / "prelabel"
+        OUT.mkdir(parents=True, exist_ok=True)
+        s = PrelabelSession(app, win, seed_prelabel_project(root))
     elif kind == "chest-ct":
         OUT = ROOT / "docs" / "assets" / "guide" / "chest-ct"
         OUT.mkdir(parents=True, exist_ok=True)
@@ -992,7 +1048,8 @@ def run(kind: str) -> int:
 
 def main() -> int:
     kind = sys.argv[1] if len(sys.argv) > 1 else "all"
-    kinds = (["walkthrough", "review", "dicom", "label", "images", "objects"] if kind == "all"
+    kinds = (["walkthrough", "review", "dicom", "label", "images", "objects", "prelabel"]
+             if kind == "all"
              else [kind])
     if kind == "all" and CHEST_CT.is_dir():
         kinds.append("chest-ct")

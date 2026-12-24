@@ -35,12 +35,14 @@ and [ADR 0003](decisions/0003-labeling-and-general-images.md).
 | L4 | General 2D images | done: [2D images](usage/images-2d.md): PNG, JPEG, TIFF, BMP and single DICOM images, colour, results in pixels without a pixel spacing |
 | L5 | DICOM | done: [DICOM](usage/dicom.md): series (and choosing one), SEG export and import, RTSTRUCT import, pseudonymised export |
 | L6 | Objects and tags | done: [Boxes, points and tags](usage/objects.md): boxes, points, polygons, polylines, tags, their verification, COCO and CSV |
+| L7 | Assisted labeling | done: [Pre-label with a model](usage/prelabel.md): ONNX models on this computer, pre-labels as versions to correct, how much correction they needed |
 
 Masks are painted in the app's Label mode and saved as versions: brush, eraser, fill, fill between slices,
 region growing, a 3D brush, threshold painting and label clean-up, with undo. Two versions of a case can be
 compared. 2D images (radiographs, photos) open, verify and label in one large view, in pixels when they have no
 pixel spacing. Boxes, points, polygons, polylines and tags are drawn in the same mode, verified against reference
-objects and exchanged as COCO.
+objects and exchanged as COCO. A segmentation model (ONNX) can pre-label a batch, so annotators correct instead
+of starting from nothing.
 
 ## Where to read next
 

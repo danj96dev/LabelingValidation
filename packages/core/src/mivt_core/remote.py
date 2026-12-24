@@ -137,6 +137,9 @@ class RemoteProvider(JobBook):
 
     def submit(self, req: JobRequest, *, idempotency_key: str | None = None,
                transfer: TransferAuthorization | None = None) -> str:
+        if req.operation == "segmentation.predict":  # checked first, like series below
+            raise ValueError("pre-labels run on this computer in this version; running models "
+                             "on a server comes later")
         series = [Path(ref.path).name for ref in req.inputs.values() if Path(ref.path).is_dir()]
         if series:  # checked first: refused without contacting the server at all
             raise ValueError("DICOM series are not sent to servers yet: "

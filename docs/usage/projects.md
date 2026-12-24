@@ -176,6 +176,9 @@ There is one row per case:
 | `last_decision`, `decided_by`, `decided_at` | the newest submit, accept, needs fix or reopen |
 | `comments` | number of comments |
 | `last_note` | the newest note or comment |
+| `objects` | number of objects in the newest version ([objects](objects.md)) |
+| `tag:<name>` | the case tags of the newest version, one column per case tag |
+| `prelabel_model`, `prelabel_dice_min` | the model of the first [pre-label](prelabel.md), and the lowest per-label Dice between it and the newest version |
 
 Times are UTC (ISO 8601). The app shows them in local time.
 

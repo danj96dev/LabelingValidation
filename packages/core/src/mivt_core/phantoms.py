@@ -236,6 +236,19 @@ def write_rtstruct(series_folder, out, rois: list[tuple[str, list]], *,
     ds.save_as(Path(out), enforce_file_format=True)
 
 
+def write_demo_model(folder) -> None:
+    """The demo pre-label model (model.onnx + model.toml): threshold and vote, for the
+    synthetic CT data. Not a trained network."""
+    from pathlib import Path
+
+    from mivt_core import demo_model
+
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "model.onnx").write_bytes(demo_model.onnx_bytes())
+    (out / "model.toml").write_text(demo_model.CARD, encoding="utf-8", newline="\n")
+
+
 def demo_dataset(out_dir, n_cases: int = 8, seed: int = 0, dicom: bool = False,
                  images_only: bool = False) -> list:
     """Write a folder-per-case synthetic dataset plus a shared profile.toml. Returns case dirs.

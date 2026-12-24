@@ -373,3 +373,20 @@ text = "Objects of 2D cases export to COCO JSON and import back unchanged (boxes
 [OBJ-7]
 area = "Objects"
 text = "In the desktop, boxes, points, polygons and polylines are drawn in the slice they belong to, selected, moved, reshaped, relabelled, tagged and deleted; object edits share one undo history with mask edits, save with the mask as one version, and are read-only in Review mode."
+
+[AST-1]
+area = "Assisted labeling"
+text = "A model is a folder with an ONNX file and a model card; a card that is incomplete or inconsistent (no labels, a window without values, a patch of the wrong rank, a missing ONNX file) is refused before anything runs."
+
+[AST-2]
+area = "Assisted labeling"
+text = "Pre-labelling prepares the image as the card says (orientation, spacing, intensity, 2D or 3D, patches with overlap), runs the model on the CPU, and writes a label map on the image's own grid; patch-wise inference gives the same result as whole-image inference for a voxel-wise model."
+
+[AST-3]
+area = "Assisted labeling"
+text = "In a project, pre-labels become versions named after the model (model:<id>@<version>), only for cases without a version unless named; model labels map to the schema by name; the review CSV reports the model and how much the latest version differs from its pre-label. Pre-labels never run on a server in this version."
+
+[AST-4]
+area = "Assisted labeling"
+text = "In the desktop, Label > Pre-label with model runs a model folder on the current case or on every case without a version, in the background with progress; Esc stops it after the case in hand, and the queue shows each new version as it is saved."
+

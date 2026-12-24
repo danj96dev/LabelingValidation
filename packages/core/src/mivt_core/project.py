@@ -221,7 +221,7 @@ class Project:
         self.config = config
         self.warnings: list[str] = []
         self.cases: list[ProjectCase] = []
-        self.reload()
+        self.reload(config=False)
 
     # ---------------------------------------------------------------- create / open
     @classmethod
@@ -259,9 +259,12 @@ class Project:
         path = folder / PROJECT_FILE
         if not path.exists():
             raise ProjectError(f"no {PROJECT_FILE} in {folder}")
+        return cls(folder, cls._read_config(path))
+
+    @staticmethod
+    def _read_config(path: Path) -> ProjectConfig:
         with open(path, "rb") as f:
-            cfg = ProjectConfig.model_validate(tomllib.load(f))
-        return cls(folder, cfg)
+            return ProjectConfig.model_validate(tomllib.load(f))
 
     @staticmethod
     def is_project(folder: str | Path) -> bool:
@@ -284,7 +287,12 @@ class Project:
         return self.folder / "annotations" / case_id
 
     # ---------------------------------------------------------------- reading
-    def reload(self) -> None:
+    def reload(self, config: bool = True) -> None:
+        """Read the cases, versions and reviews again; with `config`, also the project file
+        (another process, such as a pre-label run, may have added labels)."""
+        path = self.folder / PROJECT_FILE
+        if config and path.exists():
+            self.config = self._read_config(path)
         self.warnings = []
         refs, _ = discover(self.data_dir, need_prediction=False)
         events = _read_jsonl(self.reviews_path, ReviewEvent, self.warnings)
@@ -639,6 +647,51 @@ class Project:
         except ValueError as exc:
             raise ProjectError(str(exc)) from exc
 
+    def prelabel(self, case_id: str, model: str | Path, author: str,
+                 progress=lambda f, m: None) -> Version:
+        """Run a segmentation model (see mivt_core.predict) on the case's image and save the
+        result as the next version, tool `model:<id>@<version>`. Model label names map to the
+        schema by name; names the schema lacks are added after the model ran."""
+        import tempfile
+
+        from mivt_core.predict import load_card, predict
+
+        c = self.case(case_id)
+        if c.ref.image is None:
+            raise ProjectError(f"{case_id}: no image to run a model on")
+        try:
+            card, _ = load_card(model)
+        except (ValueError, OSError) as exc:
+            raise ProjectError(f"model: {exc}") from exc
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / ("pred.png" if is_2d_file(c.ref.image) else "pred.nii.gz")
+            try:
+                res = predict(c.ref.image, model, out, series_uid=c.ref.image_series,
+                              progress=progress)
+            except Exception as exc:  # noqa: BLE001 - onnxruntime raises its own types
+                raise ProjectError(f"{case_id}: the model failed: {exc}") from exc
+            by_name = {d.name.lower(): v for v, d in self.config.labels.items()}
+            lut = np.zeros(256, np.uint8)
+            for value, name in card.labels.items():
+                target = by_name.get(name.lower())
+                if target is None:
+                    target = self.add_label(name)
+                    by_name[name.lower()] = target
+                lut[value] = target
+            img = sitk.ReadImage(str(out))
+            mapped = sitk.GetImageFromArray(lut[sitk.GetArrayFromImage(img)])
+            mapped.CopyInformation(img)
+            sitk.WriteImage(mapped, str(out), useCompression=out.suffix == ".gz")
+            found = ", ".join(f"{k} {n}" for k, n in res["voxels"].items() if n) or "nothing"
+            return self.save_version(case_id, out, author, f"model:{card.tag}",
+                                     f"pre-label by {card.name}: {found}")
+
+    def first_model_version(self, case_id: str) -> Version | None:
+        """The case's first version when a model made it (a pre-label), else None."""
+        c = self.case(case_id)
+        first = c.versions[0] if c.versions else None
+        return first if first is not None and first.tool.startswith("model:") else None
+
     def import_predictions(self, author: str) -> list[str]:
         """Make each case's source prediction (and its objects, when it has some) its first
         version: a starting point to correct. Cases that already have versions are left
@@ -734,21 +787,39 @@ class Project:
                    "last_note")
 
     def export_csv(self, out: str | Path) -> Path:
-        """One row per case; then one column per case tag (`tag:<name>`) and the number of
-        objects of the latest version."""
+        """One row per case; then the number of objects of the latest version, the model of a
+        pre-label and how close the latest version still is to it (lowest Dice over the labels
+        in either), and one column per case tag (`tag:<name>`)."""
+        from mivt_core.metrics import label_diff
+
         out = Path(out)
         case_tags = [n for n, t in self.config.tags.items() if t.scope == "case"]
         with open(out, "w", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
-            w.writerow([*self.CSV_COLUMNS, "objects", *(f"tag:{n}" for n in case_tags)])
+            w.writerow([*self.CSV_COLUMNS, "objects", "prelabel_model", "prelabel_dice_min",
+                        *(f"tag:{n}" for n in case_tags)])
             for c in self.cases:
                 v, d, note = c.latest, c.last_decision, c.last_note
                 objs = self.objects(c.id) if v and v.objects else ObjectSet()
+                model, dice = "", ""
+                first = self.first_model_version(c.id)
+                if first is not None:
+                    model = first.tool.removeprefix("model:")
+                    if v.id == first.id:
+                        dice = "1.0000"
+                    else:
+                        a = sitk.GetArrayFromImage(sitk.ReadImage(str(self.case_dir(c.id) /
+                                                                      first.file)))
+                        b = sitk.GetArrayFromImage(sitk.ReadImage(str(self.case_dir(c.id) /
+                                                                      v.file)))
+                        rows = label_diff(a, b, 1.0)
+                        dices = [r["dice"] for r in rows if r.get("dice") is not None]
+                        dice = f"{min(dices):.4f}" if dices else ""
                 w.writerow([c.id, c.state, len(c.versions), v.id if v else "",
                             v.author if v else "", v.time if v else "",
                             d.kind if d else "", d.author if d else "", d.time if d else "",
                             sum(e.kind == "comment" for e in c.events),
-                            note.text if note else "", len(objs.objects),
+                            note.text if note else "", len(objs.objects), model, dice,
                             *(objs.tags.get(n, "") for n in case_tags)])
         return out
 

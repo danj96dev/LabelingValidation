@@ -263,6 +263,9 @@ Object tools form a second rail group after a seam rule: Box (X), Point (.), Pol
 ### DICOM dialogs
 *Choose series* (Case menu): a one-line intro, then a table # (mono) · Modality · Description (stretches) · Slice (mono, right, `1.5 mm`) · Images (mono, right), largest first, the series in use selected; Enter or a double click accepts; *Use this series* is primary. When the case has versions a muted note says why the series can no longer change and the button is disabled. *Export project as DICOM* (Review menu): intro with the number of cases, a folder field with *Browse…*, *Remove patient identifiers (pseudonymise)* checked by default with a muted explanation of what it does and does not do (burned-in text) that hides when unchecked, *Accepted cases only*, and *Export* as primary. The safe choice is the default.
 
+### Pre-label with model (L7)
+*Label ▸ Pre-label with model…* (project only) asks for the model folder with the system folder dialog, then a plain question box: the model's name and `id@version` as the title line, one muted sentence (each pre-label is saved as a version, to correct like any other) and the model's labels; buttons *All N cases without a version* (default, disabled when there are none), *This case (case_002)*, *Cancel*. No dialog stays open while it runs: progress is a status bar message `Pre-labelling case_004 (4 of 6) · 62% · Esc stops`, and the queue rows turn *in progress* one by one as each version is saved. Failures are listed once at the end; a run that went through shows only a status message.
+
 ### Window / level readout
 `W 1500  L -600` in mono, muted, in the top bar. It is also the way into the CT windows: a click opens the *View ▸ CT window* menu (lung, soft tissue, bone, brain, full range; Shift+W cycles), whose presets are disabled for images that are not in Hounsfield units. Choosing one changes no other state and shows no status message, so the status bar keeps the series.
 

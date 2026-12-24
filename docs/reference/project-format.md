@@ -91,15 +91,15 @@ One JSON object per line, appended when a version is saved:
 | `parent` | the version this one replaces, or `null` |
 | `author` | who saved it |
 | `time` | UTC, ISO 8601 |
-| `tool` | what made it: `import:prediction`, `external`, `dicom-seg`, `mivt-edit` (painted in Label mode), `mivt-edit:recovered` (painted, restored after a crash), or a tool name |
+| `tool` | what made it: `import:prediction`, `external`, `dicom-seg`, `mivt-edit` (painted in Label mode), `mivt-edit:recovered` (painted, restored after a crash), `model:<id>@<version>` (a [pre-label](../usage/prelabel.md)), or a tool name |
 | `sha256` | hash of the mask file. A changed file no longer matches |
 | `file` | the mask, next to the log |
 | `note` | free text |
 | `objects` | the objects file, or `null`. A version saved without new objects keeps its parent's file name: files are never overwritten, so sharing one is safe |
 
 `tool` names where a version came from: `import:prediction`, `external` (a file), `dicom-seg`,
-`dicom-rtstruct`, `mivt-edit` (Label mode), `mivt-edit:recovered`, or `import:coco` for objects imported from
-COCO. A version that changes only objects copies the
+`dicom-rtstruct`, `mivt-edit` (Label mode), `mivt-edit:recovered`, `model:<id>@<version>` for a pre-label made
+by a model, or `import:coco` for objects imported from COCO. A version that changes only objects copies the
 mask of the version before it (the same `sha256`); a case's first objects without a mask get an empty mask on the
 case's grid.
 

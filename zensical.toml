@@ -14,6 +14,7 @@ nav = [
       "usage/dicom.md",
       "usage/images-2d.md",
       "usage/objects.md",
+      "usage/prelabel.md",
       "usage/verify.md",
       "usage/desktop.md",
       "usage/remote.md",
